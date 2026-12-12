@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { zipSync } from "fflate";
 import { packTar } from "modern-tar";
-import { createTestSandbox, makeSkillMd, type TestSandbox } from "./sandbox.test-utils";
+import {
+  createBareGitSkillRepo,
+  createTestSandbox,
+  makeSkillMd,
+  type TestSandbox,
+} from "./sandbox.test-utils";
 
 const sandboxes: TestSandbox[] = [];
 const servers: Array<ReturnType<typeof Bun.serve>> = [];
@@ -112,6 +118,181 @@ async function startPublisher() {
   servers.push(server);
 
   return { origin: `http://127.0.0.1:${server.port}`, state, alphaV1 };
+}
+
+async function startSubpathPublisher() {
+  const enc = new TextEncoder();
+
+  const zipV1 = zipSync({
+    "SKILL.md": enc.encode(makeSkillMd("swiftui-pro", "SwiftUI Pro", "# SwiftUI Pro v1\n")),
+    "references/views.md": enc.encode("Views v1"),
+  });
+
+  const zipV2 = zipSync({
+    "SKILL.md": enc.encode(makeSkillMd("swiftui-pro", "SwiftUI Pro", "# SwiftUI Pro v2\n")),
+    "references/views.md": enc.encode("Views v2"),
+  });
+
+  const docSkill = enc.encode(makeSkillMd("doc-guide", "Docs guide", "# Docs\n"));
+  const packOne = enc.encode(makeSkillMd("pack-one", "Pack skill one", "# Pack One\n"));
+  const packTwo = enc.encode(makeSkillMd("pack-two", "Pack skill two", "# Pack Two\n"));
+  const rootSkill = enc.encode(makeSkillMd("root-only", "Root skill", "# Root\n"));
+  const legacySkill = makeSkillMd("legacy-sub", "Legacy subpath skill", "# Legacy sub\n");
+
+  const state = {
+    currentArchivePath: "/api/download?v=1",
+    currentArchiveDigest: sha256(zipV1),
+    subpathStatus: 200,
+    subpathSchema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+    redirectIndexTo: "",
+    requests: [] as string[],
+  };
+
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const url = new URL(req.url);
+      const { pathname } = url;
+
+      state.requests.push(pathname);
+
+      if (pathname === "/.well-known/agent-skills/index.json") {
+        return Response.json({
+          $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+          skills: [
+            {
+              name: "root-only",
+              type: "skill-md",
+              description: "Root skill",
+              url: "/root/SKILL.md",
+              digest: sha256(rootSkill),
+            },
+          ],
+        });
+      }
+
+      if (pathname === "/root/SKILL.md") return new Response(rootSkill);
+
+      if (pathname === "/skills/swiftui-pro/.well-known/agent-skills/index.json") {
+        if (state.redirectIndexTo) {
+          return Response.redirect(state.redirectIndexTo, 302);
+        }
+
+        if (state.subpathStatus !== 200) {
+          return new Response("upstream error", { status: state.subpathStatus });
+        }
+
+        return Response.json({
+          $schema: state.subpathSchema,
+          skills: [
+            {
+              name: "swiftui-pro",
+              type: "archive",
+              description: "SwiftUI Pro",
+              url: `${url.origin}${state.currentArchivePath}`,
+              digest: state.currentArchiveDigest,
+            },
+          ],
+        });
+      }
+
+      if (pathname === "/api/download") {
+        const version = url.searchParams.get("v");
+
+        return Response.redirect(`${url.origin}/cdn/swiftui-pro-v${version}.zip`, 302);
+      }
+
+      if (pathname === "/cdn/swiftui-pro-v1.zip") return new Response(zipV1);
+
+      if (pathname === "/cdn/swiftui-pro-v2.zip") return new Response(zipV2);
+
+      if (pathname === "/docs/.well-known/agent-skills/index.json") {
+        return Response.json({
+          $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+          skills: [
+            {
+              name: "doc-guide",
+              type: "skill-md",
+              description: "Docs guide",
+              url: "doc-guide/SKILL.md",
+              digest: sha256(docSkill),
+            },
+          ],
+        });
+      }
+
+      if (pathname === "/docs/.well-known/agent-skills/doc-guide/SKILL.md") {
+        return new Response(docSkill);
+      }
+
+      if (pathname === "/suites/ios/.well-known/agent-skills/index.json") {
+        return Response.json({
+          $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+          skills: [
+            {
+              name: "pack-one",
+              type: "skill-md",
+              description: "Pack skill one",
+              url: "pack-one/SKILL.md",
+              digest: sha256(packOne),
+            },
+            {
+              name: "pack-two",
+              type: "skill-md",
+              description: "Pack skill two",
+              url: "pack-two/SKILL.md",
+              digest: sha256(packTwo),
+            },
+          ],
+        });
+      }
+
+      if (pathname === "/suites/ios/.well-known/agent-skills/pack-one/SKILL.md") {
+        return new Response(packOne);
+      }
+
+      if (pathname === "/suites/ios/.well-known/agent-skills/pack-two/SKILL.md") {
+        return new Response(packTwo);
+      }
+
+      if (pathname === "/legacy-sub/team/.well-known/agent-skills/index.json") {
+        return Response.json({ error: "not found" });
+      }
+
+      if (pathname === "/legacy-sub/team/.well-known/skills/index.json") {
+        return Response.json({
+          skills: [
+            {
+              name: "legacy-sub",
+              description: "Legacy subpath skill",
+              files: ["SKILL.md", "references/info.md"],
+            },
+          ],
+        });
+      }
+
+      if (pathname === "/legacy-sub/team/.well-known/skills/legacy-sub/SKILL.md") {
+        return new Response(legacySkill);
+      }
+
+      if (pathname === "/legacy-sub/team/.well-known/skills/legacy-sub/references/info.md") {
+        return new Response("Legacy info");
+      }
+
+      if (pathname === "/broken/site/.well-known/agent-skills/index.json") {
+        return new Response("server down", { status: 500 });
+      }
+
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  servers.push(server);
+
+  const origin = `http://127.0.0.1:${server.port}`;
+
+  return { origin, host: new URL(origin).host, state, zipV1, zipV2 };
 }
 
 describe("well-known Agent Skills discovery sources", () => {
@@ -320,6 +501,8 @@ describe("well-known Agent Skills discovery sources", () => {
 
     trusted.state.redirectTo = untrusted.origin;
 
+    untrusted.state.requests.length = 0;
+
     const redirected = await installWith(
       `${trusted.origin}/r/.well-known/agent-skills/alpha/SKILL.md`,
       "redirected",
@@ -329,11 +512,596 @@ describe("well-known Agent Skills discovery sources", () => {
 
     expect(redirected.stderr).toContain("not in trust allowlist (mode: strict)");
 
+    expect(untrusted.state.requests).toEqual([]);
+
     const genuine = await installWith(
       `${trusted.origin}/.well-known/agent-skills/alpha/SKILL.md`,
       "genuine",
     );
 
     expect(genuine.exitCode).toBe(0);
+  });
+
+  test("discovers, pins, updates, restores, and reproduces subpath well-known indexes alongside root indexes", async () => {
+    const sb = await createTestSandbox();
+
+    sandboxes.push(sb);
+
+    const { origin, host, state, zipV1, zipV2 } = await startSubpathPublisher();
+
+    const subpathUrl = `${origin}/skills/swiftui-pro`;
+    const subpathRepoKey = `${host}/skills/swiftui-pro/.well-known/agent-skills`;
+    const rootRepoKey = `${host}/.well-known/agent-skills`;
+    const docsRepoKey = `${host}/docs/.well-known/agent-skills`;
+
+    expect((await sb.runCli(["add", subpathUrl])).exitCode).toBe(0);
+
+    expect((await sb.runCli(["add", origin])).exitCode).toBe(0);
+
+    expect((await sb.runCli(["add", `${origin}/docs`])).exitCode).toBe(0);
+
+    expect(
+      (await sb.runCli(["add", `${subpathUrl}/.well-known/agent-skills/index.json`])).exitCode,
+    ).toBe(0);
+
+    const vaultAfterAdd = JSON.parse(await readFile(join(sb.kaskHome, "vault-lock.json"), "utf8"));
+
+    expect(Object.keys(vaultAfterAdd.repos[subpathRepoKey].skills)).toEqual(["swiftui-pro"]);
+
+    expect(vaultAfterAdd.repos[subpathRepoKey]).toMatchObject({
+      source: subpathUrl,
+      sourceType: "well-known",
+      host,
+      owner: "skills/swiftui-pro/.well-known",
+      repo: "agent-skills",
+      ref: "0.2.0",
+    });
+
+    expect(Object.keys(vaultAfterAdd.repos[rootRepoKey].skills)).toEqual(["root-only"]);
+
+    expect(Object.keys(vaultAfterAdd.repos[docsRepoKey].skills)).toEqual(["doc-guide"]);
+
+    const inspected = await sb.runCli(["inspect", subpathUrl, "--json"]);
+
+    expect(inspected.exitCode).toBe(0);
+
+    expect(JSON.parse(inspected.stdout)).toMatchObject({
+      id: `${subpathRepoKey}#swiftui-pro`,
+      source: subpathUrl,
+    });
+
+    const proj = await sb.makeProject("subpath-proj", { git: true });
+
+    expect((await sb.runCli(["use", subpathUrl], { cwd: proj })).exitCode).toBe(0);
+
+    expect(
+      await readFile(join(proj, ".agents/skills/swiftui-pro/references/views.md"), "utf8"),
+    ).toBe("Views v1");
+
+    const doctorRes = await sb.runCli(["doctor", "--json"], { cwd: proj });
+
+    expect(doctorRes.exitCode).toBe(0);
+
+    expect(JSON.parse(doctorRes.stdout)).toMatchObject({
+      ok: true,
+      summary: { errors: 0, warnings: 0 },
+    });
+
+    const lockV1 = await readFile(join(proj, ".agents/skills-lock.json"), "utf8");
+
+    expect(JSON.parse(lockV1).entries[0]).toMatchObject({
+      id: `${subpathRepoKey}#swiftui-pro`,
+      source: {
+        type: "well-known",
+        locator: subpathUrl,
+        host,
+        owner: "skills/swiftui-pro/.well-known",
+        repo: "agent-skills",
+        ref: "0.2.0",
+        commitSha: sha256(zipV1),
+        sourcePath: `${origin}/api/download?v=1`,
+      },
+    });
+
+    state.currentArchivePath = "/api/download?v=2";
+
+    state.currentArchiveDigest = sha256(zipV2);
+
+    const outdated = await sb.runCli(["outdated", subpathUrl, "--json"]);
+
+    expect(outdated.exitCode).toBe(0);
+
+    expect(JSON.parse(outdated.stdout)).toMatchObject({
+      repos: [{ repoKey: subpathRepoKey, status: "update-available" }],
+    });
+
+    expect((await sb.runCli(["update", subpathUrl])).exitCode).toBe(0);
+
+    const vaultAfterUpdate = JSON.parse(
+      await readFile(join(sb.kaskHome, "vault-lock.json"), "utf8"),
+    );
+
+    expect(vaultAfterUpdate.repos[subpathRepoKey].skills["swiftui-pro"].commitSha).toBe(
+      sha256(zipV2),
+    );
+
+    const upToDate = await sb.runCli(["outdated", subpathUrl, "--json"]);
+
+    expect(JSON.parse(upToDate.stdout)).toMatchObject({
+      repos: [{ repoKey: subpathRepoKey, status: "up-to-date" }],
+    });
+
+    expect((await sb.runCli(["upgrade", "--yes"], { cwd: proj })).exitCode).toBe(0);
+
+    expect(
+      await readFile(join(proj, ".agents/skills/swiftui-pro/references/views.md"), "utf8"),
+    ).toBe("Views v2");
+
+    const clean = await sb.makeProject("subpath-clean", { git: true });
+
+    await mkdir(join(clean, ".agents"), { recursive: true });
+
+    await writeFile(join(clean, ".agents/skills-lock.json"), lockV1);
+
+    const frozen = await sb.runCli(["install", "--frozen"], {
+      cwd: clean,
+      env: { KASK_HOME: join(sb.root, "subpath-empty-home") },
+    });
+
+    expect(frozen.exitCode).toBe(0);
+
+    expect(
+      await readFile(join(clean, ".agents/skills/swiftui-pro/references/views.md"), "utf8"),
+    ).toBe("Views v1");
+
+    await rm(join(sb.kaskHome, "store/trees"), { recursive: true, force: true });
+
+    expect((await sb.runCli(["vault", "restore"])).exitCode).toBe(0);
+
+    expect((await sb.runCli(["doctor"], { cwd: proj })).exitCode).toBe(0);
+
+    state.subpathStatus = 500;
+
+    state.requests.length = 0;
+
+    const readd500 = await sb.runCli(["add", subpathUrl]);
+
+    expect(readd500.exitCode).not.toBe(0);
+
+    expect(readd500.stderr).toContain("HTTP 500");
+
+    expect(state.requests.some((p) => p.includes(".git"))).toBe(false);
+
+    state.subpathStatus = 200;
+
+    expect((await sb.runCli(["unuse", subpathUrl], { cwd: proj })).exitCode).toBe(0);
+
+    expect((await sb.runCli(["remove", subpathUrl, "--yes"])).exitCode).toBe(0);
+
+    const vaultAfterRemove = JSON.parse(
+      await readFile(join(sb.kaskHome, "vault-lock.json"), "utf8"),
+    );
+
+    expect(vaultAfterRemove.repos[subpathRepoKey]).toBeUndefined();
+  });
+
+  test("activates multi-skill subpath well-known sources as router packs and reproduces frozen installs", async () => {
+    const sb = await createTestSandbox();
+
+    sandboxes.push(sb);
+
+    const { origin, host } = await startSubpathPublisher();
+
+    const suiteUrl = `${origin}/suites/ios`;
+    const suiteRepoKey = `${host}/suites/ios/.well-known/agent-skills`;
+
+    expect((await sb.runCli(["add", suiteUrl])).exitCode).toBe(0);
+
+    const proj = await sb.makeProject("subpath-pack-proj", { git: true });
+
+    expect((await sb.runCli(["use", suiteUrl, "--pack"], { cwd: proj })).exitCode).toBe(0);
+
+    const lock = JSON.parse(await readFile(join(proj, ".agents/skills-lock.json"), "utf8"));
+
+    expect(lock.entries[0]).toMatchObject({
+      id: suiteRepoKey,
+      publicName: "127-0-0-suites-ios",
+      kind: "pack",
+      source: {
+        type: "well-known",
+        locator: suiteUrl,
+        owner: "suites/ios/.well-known",
+      },
+    });
+
+    expect(
+      await readFile(
+        join(proj, ".agents/skills/127-0-0-suites-ios/kask-skills/pack-one/SKILL.md"),
+        "utf8",
+      ),
+    ).toContain("Pack One");
+
+    const clean = await sb.makeProject("subpath-pack-clean", { git: true });
+
+    await mkdir(join(clean, ".agents"), { recursive: true });
+
+    await writeFile(join(clean, ".agents/skills-lock.json"), JSON.stringify(lock));
+
+    const frozen = await sb.runCli(["install", "--frozen"], {
+      cwd: clean,
+      env: { KASK_HOME: join(sb.root, "subpath-pack-empty-home") },
+    });
+
+    expect(frozen.exitCode).toBe(0);
+
+    expect(
+      await readFile(
+        join(clean, ".agents/skills/127-0-0-suites-ios/kask-skills/pack-two/SKILL.md"),
+        "utf8",
+      ),
+    ).toContain("Pack Two");
+
+    expect((await sb.runCli(["unuse", suiteUrl], { cwd: proj })).exitCode).toBe(0);
+  });
+
+  test("supports legacy v0.1.0 subpath indexes including JSON 200 error fallback", async () => {
+    const sb = await createTestSandbox();
+
+    sandboxes.push(sb);
+
+    const { origin } = await startSubpathPublisher();
+
+    const legacyUrl = `${origin}/legacy-sub/team`;
+
+    expect((await sb.runCli(["add", legacyUrl])).exitCode).toBe(0);
+
+    const legacyProj = await sb.makeProject("subpath-legacy-proj", { git: true });
+
+    expect((await sb.runCli(["use", legacyUrl], { cwd: legacyProj })).exitCode).toBe(0);
+
+    const legacyClean = await sb.makeProject("subpath-legacy-clean", { git: true });
+
+    await mkdir(join(legacyClean, ".agents"), { recursive: true });
+
+    await writeFile(
+      join(legacyClean, ".agents/skills-lock.json"),
+      await readFile(join(legacyProj, ".agents/skills-lock.json"), "utf8"),
+    );
+
+    const legacyFrozen = await sb.runCli(["install", "--frozen"], {
+      cwd: legacyClean,
+      env: { KASK_HOME: join(sb.root, "subpath-legacy-empty-home") },
+    });
+
+    expect(legacyFrozen.exitCode).toBe(0);
+
+    expect(
+      await readFile(join(legacyClean, ".agents/skills/legacy-sub/references/info.md"), "utf8"),
+    ).toBe("Legacy info");
+  });
+
+  test("enforces strict trust boundaries for subpath well-known sources and ambiguous probes", async () => {
+    const sb = await createTestSandbox();
+
+    sandboxes.push(sb);
+
+    const { origin, host, state } = await startSubpathPublisher();
+
+    const subpathUrl = `${origin}/skills/swiftui-pro`;
+    const subpathRepoKey = `${host}/skills/swiftui-pro/.well-known/agent-skills`;
+    const docsRepoKey = `${host}/docs/.well-known/agent-skills`;
+    const strictHome = join(sb.root, "subpath-strict-home");
+
+    await mkdir(strictHome, { recursive: true });
+
+    await writeFile(
+      join(strictHome, "config.json"),
+      JSON.stringify({ version: 1, trust: { mode: "strict", hosts: [], orgs: [], repos: [] } }),
+    );
+
+    state.requests.length = 0;
+
+    const denied = await sb.runCli(["add", subpathUrl], { env: { KASK_HOME: strictHome } });
+
+    expect(denied.exitCode).not.toBe(0);
+
+    expect(denied.stderr).toContain("not in trust allowlist (mode: strict)");
+
+    expect(denied.stderr).toContain(subpathRepoKey);
+
+    expect(state.requests).toEqual([]);
+
+    await writeFile(
+      join(strictHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        trust: { mode: "strict", hosts: [], orgs: [], repos: [docsRepoKey] },
+      }),
+    );
+
+    expect(
+      (await sb.runCli(["add", `${origin}/docs`], { env: { KASK_HOME: strictHome } })).exitCode,
+    ).toBe(0);
+
+    const deniedUnlisted = await sb.runCli(["add", subpathUrl], {
+      env: { KASK_HOME: strictHome },
+    });
+
+    expect(deniedUnlisted.exitCode).not.toBe(0);
+
+    expect(deniedUnlisted.stderr).toContain("not in trust allowlist (mode: strict)");
+
+    const docsProj = await sb.makeProject("strict-docs-proj", { git: true });
+
+    expect(
+      (
+        await sb.runCli(["use", `${origin}/docs`], {
+          cwd: docsProj,
+          env: { KASK_HOME: strictHome },
+        })
+      ).exitCode,
+    ).toBe(0);
+
+    const docsLock = JSON.parse(await readFile(join(docsProj, ".agents/skills-lock.json"), "utf8"));
+
+    docsLock.entries[0].source.sourcePath = `${origin}/root/SKILL.md`;
+
+    const crossPathClean = await sb.makeProject("strict-cross-path", { git: true });
+
+    await mkdir(join(crossPathClean, ".agents"), { recursive: true });
+
+    await writeFile(join(crossPathClean, ".agents/skills-lock.json"), JSON.stringify(docsLock));
+
+    const crossPathHome = join(sb.root, "strict-cross-path-home");
+
+    await mkdir(crossPathHome, { recursive: true });
+
+    await writeFile(
+      join(crossPathHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        trust: { mode: "strict", hosts: [], orgs: [], repos: [docsRepoKey] },
+      }),
+    );
+
+    const crossPathDenied = await sb.runCli(["install", "--frozen"], {
+      cwd: crossPathClean,
+      env: { KASK_HOME: crossPathHome },
+    });
+
+    expect(crossPathDenied.exitCode).not.toBe(0);
+
+    expect(crossPathDenied.stderr).toContain("not in trust allowlist (mode: strict)");
+
+    const missingSubpathKey = `${host}/missing/site/.well-known/agent-skills`;
+
+    await writeFile(
+      join(strictHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        trust: { mode: "strict", hosts: [], orgs: [], repos: [missingSubpathKey] },
+      }),
+    );
+
+    state.requests.length = 0;
+
+    const wkOnlyMissing = await sb.runCli(["add", `${origin}/missing/site`], {
+      env: { KASK_HOME: strictHome },
+    });
+
+    expect(wkOnlyMissing.exitCode).not.toBe(0);
+
+    expect(wkOnlyMissing.stderr).toContain("No Agent Skills discovery index found");
+
+    expect(state.requests.some((p) => p.includes(".git"))).toBe(false);
+
+    await writeFile(
+      join(strictHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        trust: { mode: "strict", hosts: [], orgs: [], repos: ["127.0.0.1/missing/gitrepo"] },
+      }),
+    );
+
+    state.requests.length = 0;
+
+    const gitOnlyFailed = await sb.runCli(["add", `${origin}/missing/gitrepo`], {
+      env: { KASK_HOME: strictHome },
+    });
+
+    expect(gitOnlyFailed.exitCode).not.toBe(0);
+
+    expect(state.requests.some((p) => p.includes(".well-known"))).toBe(false);
+
+    expect(gitOnlyFailed.stderr).not.toContain("well-known check failed");
+
+    const untrusted = await startPublisher();
+
+    await writeFile(
+      join(strictHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        trust: { mode: "strict", hosts: [host], orgs: [], repos: [] },
+      }),
+    );
+
+    state.redirectIndexTo = `${untrusted.origin}/.well-known/agent-skills/index.json`;
+
+    state.requests.length = 0;
+
+    untrusted.state.requests.length = 0;
+
+    const redirectedIndex = await sb.runCli(["add", subpathUrl], {
+      env: { KASK_HOME: strictHome },
+    });
+
+    expect(redirectedIndex.exitCode).not.toBe(0);
+
+    expect(redirectedIndex.stderr).toContain("not in trust allowlist (mode: strict)");
+
+    expect(state.requests.some((p) => p.includes(".git"))).toBe(false);
+
+    expect(untrusted.state.requests).toEqual([]);
+
+    const strictVault = JSON.parse(await readFile(join(strictHome, "vault-lock.json"), "utf8"));
+
+    expect(strictVault.repos[subpathRepoKey]).toBeUndefined();
+
+    state.redirectIndexTo = "";
+
+    state.subpathSchema = "https://schemas.agentskills.io/discovery/9.0.0/schema.json";
+
+    state.requests.length = 0;
+
+    const unknownSchema = await sb.runCli(["add", subpathUrl], {
+      env: { KASK_HOME: strictHome },
+    });
+
+    expect(unknownSchema.exitCode).not.toBe(0);
+
+    expect(unknownSchema.stderr).toContain("unrecognized discovery $schema");
+
+    expect(state.requests.some((p) => p.includes(".git"))).toBe(false);
+
+    const brokenBoth = await sb.runCli(["add", `${origin}/broken/site`]);
+
+    expect(brokenBoth.exitCode).not.toBe(0);
+
+    expect(brokenBoth.stderr).toContain("well-known check failed");
+
+    expect(brokenBoth.stderr).toContain("HTTP 500");
+  });
+
+  test("falls back to git clone for non-git-host HTTP URLs without a well-known index", async () => {
+    const sb = await createTestSandbox();
+
+    sandboxes.push(sb);
+
+    const repo = await createBareGitSkillRepo(sb.root, "http-git-repo", [
+      {
+        path: "skills/demo/SKILL.md",
+        content: makeSkillMd("demo", "HTTP git demo skill", "# Demo\n"),
+      },
+    ]);
+
+    const requested: string[] = [];
+
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+
+        requested.push(pathname);
+
+        const prefix = "/team/skills.git/";
+
+        if (pathname.startsWith(prefix)) {
+          const rel = pathname.slice(prefix.length);
+
+          try {
+            const bytes = await readFile(join(repo.bareDir, rel));
+
+            return new Response(bytes);
+          } catch {
+            return new Response("not found", { status: 404 });
+          }
+        }
+
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    servers.push(server);
+
+    const origin = `http://127.0.0.1:${server.port}`;
+
+    const addGit = await sb.runCli(["add", `${origin}/team/skills`]);
+
+    expect(addGit.exitCode).toBe(0);
+
+    expect(requested).toContain("/team/skills/.well-known/agent-skills/index.json");
+
+    expect(requested).toContain("/team/skills.git/info/refs");
+
+    const vault = JSON.parse(await readFile(join(sb.kaskHome, "vault-lock.json"), "utf8"));
+
+    expect(vault.repos["127.0.0.1/team/skills"]).toMatchObject({
+      source: `${origin}/team/skills.git`,
+      sourceType: "git",
+      owner: "team",
+      repo: "skills",
+    });
+
+    expect(Object.keys(vault.repos["127.0.0.1/team/skills"].skills)).toEqual(["demo"]);
+
+    const dualSkill = new TextEncoder().encode(
+      makeSkillMd("dual-wk", "Well-known skill alongside git", "# Dual\n"),
+    );
+
+    const dualServer = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+
+        if (pathname === "/team/skills/.well-known/agent-skills/index.json") {
+          return Response.json({
+            $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+            skills: [
+              {
+                name: "dual-wk",
+                type: "skill-md",
+                description: "Well-known skill alongside git",
+                url: "dual-wk/SKILL.md",
+                digest: sha256(dualSkill),
+              },
+            ],
+          });
+        }
+
+        if (pathname === "/team/skills/.well-known/agent-skills/dual-wk/SKILL.md") {
+          return new Response(dualSkill);
+        }
+
+        const prefix = "/team/skills.git/";
+
+        if (pathname.startsWith(prefix)) {
+          try {
+            return new Response(await readFile(join(repo.bareDir, pathname.slice(prefix.length))));
+          } catch {
+            return new Response("not found", { status: 404 });
+          }
+        }
+
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    servers.push(dualServer);
+
+    const dualOrigin = `http://127.0.0.1:${dualServer.port}`;
+
+    const dualSb = await createTestSandbox();
+
+    sandboxes.push(dualSb);
+
+    expect((await dualSb.runCli(["add", `${dualOrigin}/team/skills.git`])).exitCode).toBe(0);
+
+    expect((await dualSb.runCli(["add", `${dualOrigin}/team/skills`])).exitCode).toBe(0);
+
+    const ambiguousRemove = await dualSb.runCli(["remove", `${dualOrigin}/team/skills`, "--yes"]);
+
+    expect(ambiguousRemove.exitCode).not.toBe(0);
+
+    expect(ambiguousRemove.stderr).toContain("Ambiguous reference");
+
+    const dualVault = JSON.parse(await readFile(join(dualSb.kaskHome, "vault-lock.json"), "utf8"));
+
+    expect(dualVault.repos["127.0.0.1/team/skills"]).toBeDefined();
+
+    expect(
+      dualVault.repos[`127.0.0.1:${dualServer.port}/team/skills/.well-known/agent-skills`],
+    ).toBeDefined();
   });
 });

@@ -1,9 +1,9 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseAddress } from "../core/addressing";
-import { WELL_KNOWN_OWNER, WELL_KNOWN_REPO } from "../core/well-known-address";
+import { isWellKnownOwner, WELL_KNOWN_OWNER } from "../core/well-known-address";
 import { KaskError } from "../core/errors";
-import { parseWellKnownOrigin } from "./site-pins";
+import { parseWellKnownLocator } from "./site-pins";
 import type { KaskConfig } from "../types";
 
 export async function isGitRepositoryPath(absPath: string) {
@@ -100,28 +100,43 @@ export async function resolveContainedSkillDir(rootDir: string, sourcePath: stri
   return canonicalSkillDir;
 }
 
+function normalizeAllowlistPathEntry(entry: string, caseSensitivePath: boolean) {
+  if (!caseSensitivePath) return entry.toLowerCase();
+
+  const slash = entry.indexOf("/");
+
+  return slash === -1
+    ? entry.toLowerCase()
+    : `${entry.slice(0, slash).toLowerCase()}${entry.slice(slash)}`;
+}
+
 export function isTrustAllowlisted(
   trust: KaskConfig["trust"],
   source: { host: string; owner: string; repoKey: string; locator?: string | undefined },
 ) {
   const host = source.host.toLowerCase();
   const authority = (source.locator && URL.parse(source.locator)?.host.toLowerCase()) || host;
-
   const hosts = [...new Set([host, authority, URL.parse(`https://${host}`)?.hostname ?? host])];
-  const repoKey = source.repoKey.toLowerCase();
+  const caseSensitivePath = isWellKnownOwner(source.owner);
+  const repoKey = normalizeAllowlistPathEntry(source.repoKey, caseSensitivePath);
   const repoPath = repoKey.startsWith(`${host}/`) ? repoKey.slice(host.length) : null;
-  const owner = source.owner.toLowerCase();
+  const owner = caseSensitivePath ? source.owner : source.owner.toLowerCase();
 
-  const listed = (entries: string[], keys: string[]) =>
-    entries.some((entry) => keys.includes(entry.toLowerCase()));
+  const listed = (entries: string[], keys: string[], preservePathCase = false) =>
+    entries.some((entry) => keys.includes(normalizeAllowlistPathEntry(entry, preservePathCase)));
 
   return (
     listed(trust.hosts, hosts) ||
     listed(
       trust.orgs,
       hosts.map((h) => `${h}/${owner}`),
+      caseSensitivePath,
     ) ||
-    listed(trust.repos, [repoKey, ...(repoPath ? hosts.map((h) => `${h}${repoPath}`) : [])])
+    listed(
+      trust.repos,
+      [repoKey, ...(repoPath ? hosts.map((h) => `${h}${repoPath}`) : [])],
+      caseSensitivePath,
+    )
   );
 }
 
@@ -142,14 +157,25 @@ function assertStrictlyTrusted(
   }
 }
 
+function isWithinLocatorScope(siteUrl: URL, artifactUrl: URL) {
+  if (artifactUrl.origin !== siteUrl.origin) return false;
+
+  const base = siteUrl.pathname.replace(/\/+$/, "");
+
+  if (!base) return true;
+
+  return artifactUrl.pathname === base || artifactUrl.pathname.startsWith(`${base}/`);
+}
+
 export function assertWellKnownArtifactTrusted(
   config: KaskConfig | undefined,
-  siteHost: string,
+  siteLocator: string,
   artifactUrl: string,
 ) {
   const url = URL.parse(artifactUrl);
+  const site = URL.parse(siteLocator);
 
-  if (!url || url.host === siteHost) return;
+  if (!url || (site && isWithinLocatorScope(site, url))) return;
 
   assertStrictlyTrusted(config, {
     host: url.host,
@@ -181,17 +207,17 @@ export async function assertValidPinnedLocator(
   }
 
   if (source.type === "well-known") {
-    const host = parseWellKnownOrigin(trimmed).host;
+    const parsed = parseWellKnownLocator(trimmed);
 
     assertStrictlyTrusted(config, {
-      host,
-      owner: WELL_KNOWN_OWNER,
-      repoKey: `${host}/${WELL_KNOWN_OWNER}/${WELL_KNOWN_REPO}`,
+      host: parsed.host,
+      owner: parsed.owner,
+      repoKey: parsed.repoKey,
       locator: source.locator,
     });
 
     if (source.sourcePath) {
-      assertWellKnownArtifactTrusted(config, host, source.sourcePath.split("#")[0] ?? "");
+      assertWellKnownArtifactTrusted(config, parsed.locator, source.sourcePath.split("#")[0] ?? "");
     }
 
     return;

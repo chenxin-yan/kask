@@ -14,7 +14,7 @@ import {
 import {
   checkWellKnownUpstream,
   fetchPinnedWellKnownTree,
-  parseWellKnownOrigin,
+  parseWellKnownLocator,
 } from "./site-pins";
 import type { KaskConfig, RuntimeEnv, VaultRepoRecord } from "../types";
 
@@ -298,11 +298,11 @@ export async function fetchPinnedSkillToStore(
   await assertValidPinnedLocator(source, options?.config);
 
   if (source.type === "well-known") {
-    const siteHost = parseWellKnownOrigin(source.locator).host;
+    const siteLocator = parseWellKnownLocator(source.locator).locator;
 
     return fetchPinnedWellKnownTree(source, expectedDigest, env, {
       ...(options?.repair ? { repair: true } : {}),
-      assertUrl: (url) => assertWellKnownArtifactTrusted(options?.config, siteHost, url),
+      assertUrl: (url) => assertWellKnownArtifactTrusted(options?.config, siteLocator, url),
     });
   }
 

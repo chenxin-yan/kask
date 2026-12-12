@@ -5,8 +5,10 @@ import { expandTilde } from "./paths";
 import { sanitizeSkillName } from "./spec";
 import {
   BARE_DOMAIN_RE,
-  WELL_KNOWN_OWNER,
-  WELL_KNOWN_PATH_RE,
+  isHostLikeSegment,
+  parseHttpWellKnown,
+  parseSchemelessWellKnown,
+  resolveGitOrWellKnownKey,
   WELL_KNOWN_REPO,
   wellKnownSource,
 } from "./well-known-address";
@@ -42,7 +44,7 @@ export type ParsedSource =
       kind: "well-known";
       repoKey: string;
       host: string;
-      owner: typeof WELL_KNOWN_OWNER;
+      owner: string;
       repo: typeof WELL_KNOWN_REPO;
       locator: string;
       skillName?: string;
@@ -210,12 +212,9 @@ export function parseAddress(rawInput: string, options?: { cwd?: string; env?: R
       throw new KaskError("INVALID_REF", `Invalid URL reference "${raw}".`);
     }
 
-    if (
-      /^https?:$/.test(url.protocol) &&
-      (url.pathname === "/" || WELL_KNOWN_PATH_RE.test(url.pathname))
-    ) {
-      return wellKnownSource(url, raw, ref, skillName);
-    }
+    const wellKnown = parseHttpWellKnown(url, raw, ref, skillName);
+
+    if (wellKnown) return wellKnown;
 
     const host = url.hostname.toLowerCase();
 
@@ -310,11 +309,11 @@ export function parseAddress(rawInput: string, options?: { cwd?: string; env?: R
     const first = parts[0];
     const last = parts.at(-1);
 
-    if (first && WELL_KNOWN_PATH_RE.test(`/${parts.slice(1).join("/")}`)) {
-      return wellKnownSource(URL.parse(`https://${first}`), raw, ref, skillName);
-    }
+    const wellKnown = parseSchemelessWellKnown(parts, raw, ref, skillName);
 
-    if (first && last && (first.includes(".") || first === "localhost")) {
+    if (wellKnown) return wellKnown;
+
+    if (first && last && isHostLikeSegment(first)) {
       const host = first.toLowerCase();
       const repo = stripGitSuffix(last);
       const owner = parts.slice(1, -1).join("/");
@@ -438,6 +437,14 @@ export function resolveVaultRef(
         break;
       }
     }
+  }
+
+  if (parsed.kind === "git") {
+    matchedRepoKey = resolveGitOrWellKnownKey(matchedRepoKey, rawRef, (key, locator) => {
+      const rec = vault.repos[key];
+
+      return Boolean(rec && (!locator || rec.source === locator));
+    });
   }
 
   const repoRec = vault.repos[matchedRepoKey];

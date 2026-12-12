@@ -16,6 +16,8 @@ const INDEX_PATHS = ["/.well-known/agent-skills/index.json", "/.well-known/skill
 export const MAX_INDEX_BYTES = 5 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 60_000;
+const MAX_REDIRECTS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 
 export interface WellKnownEntry {
@@ -26,6 +28,13 @@ export interface WellKnownEntry {
   type?: "skill-md" | "archive";
   digest?: string;
   files?: string[];
+}
+
+export interface WellKnownIndex {
+  indexUrl: string;
+  version: string;
+  entries: WellKnownEntry[];
+  warnings: string[];
 }
 
 const IndexSchema = z.object({
@@ -58,38 +67,77 @@ export function isHttpUrl(url: URL) {
 }
 
 export async function fetchBytes(url: string, maxBytes: number, assertUrl?: AssertUrl) {
-  let res: Response;
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  let currentUrl = url;
 
-  try {
-    res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  } catch (err) {
-    throw new KaskError("FETCH_FAILED", `Could not fetch "${url}": ${errorMessage(err)}`, {
-      cause: err,
-      details: { url },
-    });
-  }
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    let res: Response;
 
-  if (assertUrl && res.url && res.url !== url) {
     try {
-      assertUrl(res.url);
+      res = await fetch(currentUrl, { redirect: "manual", signal });
     } catch (err) {
+      throw new KaskError("FETCH_FAILED", `Could not fetch "${currentUrl}": ${errorMessage(err)}`, {
+        cause: err,
+        details: { url: currentUrl },
+      });
+    }
+
+    if (REDIRECT_STATUSES.has(res.status)) {
+      const location = res.headers.get("location");
+
       await res.body?.cancel();
 
-      throw err;
+      if (!location) {
+        throw new KaskError(
+          "FETCH_FAILED",
+          `GET ${currentUrl} returned HTTP ${res.status} without a Location header.`,
+          { details: { url: currentUrl, status: res.status } },
+        );
+      }
+
+      if (redirects === MAX_REDIRECTS) {
+        throw new KaskError(
+          "FETCH_FAILED",
+          `GET ${url} exceeded ${MAX_REDIRECTS} redirects (last: ${currentUrl}).`,
+          { details: { url, currentUrl } },
+        );
+      }
+
+      const next = URL.parse(location, currentUrl);
+
+      if (!next || !isHttpUrl(next)) {
+        throw new KaskError(
+          "FETCH_FAILED",
+          `GET ${currentUrl} redirected to non-http(s) URL "${location}".`,
+          { details: { url: currentUrl, location } },
+        );
+      }
+
+      if (assertUrl) {
+        assertUrl(next.href);
+      }
+
+      currentUrl = next.href;
+
+      continue;
     }
+
+    if (!res.ok) {
+      await res.body?.cancel();
+
+      throw new KaskError("FETCH_FAILED", `GET ${currentUrl} returned HTTP ${res.status}.`, {
+        details: { url: currentUrl, status: res.status },
+      });
+    }
+
+    const bytes = res.body ? await readLimited(res.body, currentUrl, maxBytes) : new Uint8Array();
+
+    return { bytes, url: res.url || currentUrl };
   }
 
-  if (!res.ok) {
-    await res.body?.cancel();
-
-    throw new KaskError("FETCH_FAILED", `GET ${url} returned HTTP ${res.status}.`, {
-      details: { url, status: res.status },
-    });
-  }
-
-  const bytes = res.body ? await readLimited(res.body, url, maxBytes) : new Uint8Array();
-
-  return { bytes, url: res.url || url };
+  throw new KaskError("FETCH_FAILED", `GET ${url} exceeded ${MAX_REDIRECTS} redirects.`, {
+    details: { url },
+  });
 }
 
 async function readLimited(body: ReadableStream<Uint8Array>, url: string, maxBytes: number) {
@@ -215,7 +263,9 @@ export function parseIndex(bytes: Uint8Array, indexUrl: string) {
   const index = IndexSchema.safeParse(json);
 
   if (!index.success) {
-    throw new KaskError("INVALID_SCHEMA", `${indexUrl} is missing a "skills" array.`);
+    throw new KaskError("INVALID_SCHEMA", `${indexUrl} is missing a "skills" array.`, {
+      details: { indexUrl, reason: "missing-skills" },
+    });
   }
 
   const schema = index.data.$schema;
@@ -273,7 +323,7 @@ export function parseIndex(bytes: Uint8Array, indexUrl: string) {
     entries.push(entry);
   }
 
-  return { indexUrl, version, entries, warnings };
+  return { indexUrl, version, entries, warnings } satisfies WellKnownIndex;
 }
 
 const MISSING_INDEX_STATUSES = new Set([403, 404, 410]);
@@ -282,20 +332,22 @@ function isMissingIndex(err: unknown) {
   return (
     err instanceof KaskError &&
     (MISSING_INDEX_STATUSES.has(Number(err.details?.["status"])) ||
-      err.details?.["reason"] === "not-json")
+      err.details?.["reason"] === "not-json" ||
+      err.details?.["reason"] === "missing-skills")
   );
 }
 
-export async function loadWellKnownIndex(origin: string, assertUrl?: AssertUrl) {
+export async function loadWellKnownIndex(locator: string, assertUrl?: AssertUrl) {
+  const base = locator.replace(/\/+$/, "");
   const misses: string[] = [];
 
   for (const path of INDEX_PATHS) {
     try {
-      const fetched = await fetchBytes(`${origin}${path}`, MAX_INDEX_BYTES, assertUrl);
+      const fetched = await fetchBytes(`${base}${path}`, MAX_INDEX_BYTES, assertUrl);
 
       const index = parseIndex(fetched.bytes, fetched.url);
 
-      if (origin.startsWith("http:")) {
+      if (base.startsWith("http:")) {
         index.warnings.push(
           `${index.indexUrl} is served over plain HTTP, so its digests cannot detect tampering in transit.`,
         );
@@ -311,8 +363,8 @@ export async function loadWellKnownIndex(origin: string, assertUrl?: AssertUrl) 
 
   throw new KaskError(
     "NOT_FOUND",
-    `No Agent Skills discovery index found at ${origin}${INDEX_PATHS[0]} (${misses.join(" ")}).`,
-    { details: { origin } },
+    `No Agent Skills discovery index found at ${base}${INDEX_PATHS[0]} (${misses.join(" ")}).`,
+    { details: { locator: base } },
   );
 }
 

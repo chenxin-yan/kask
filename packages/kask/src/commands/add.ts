@@ -30,9 +30,9 @@ export const addCommand = defineCommand(
         name: "source",
         type: "string",
         required: true,
-        prompt: "Skill repository (owner/repo, git URL), local path, or skills site domain",
+        prompt: "Skill repository (owner/repo, git URL), local path, or well-known skills site URL",
         description:
-          "Repository (owner/repo, host/owner/repo, git URL), local path, or domain publishing /.well-known/agent-skills/, optionally @ref and #skill",
+          "Repository (owner/repo, host/owner/repo, git URL), local path, or site/subpath URL publishing /.well-known/agent-skills/, optionally @ref and #skill",
       })
       .flags({
         skill: {

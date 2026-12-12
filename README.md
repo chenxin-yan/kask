@@ -79,7 +79,7 @@ Every command supports `--json` for machine-readable output. In an interactive t
 ## Addressing & Activation Modes
 
 - **Repository**: `owner/repo` (GitHub shorthand), `host/owner/repo`, full git URL (`https://...`, `git@...`), or local path (`./path`, `/abs/path`).
-- **Well-known skills site**: `<domain>` or `https://<domain>` for sites publishing [`/.well-known/agent-skills/`](https://github.com/cloudflare/agent-skills-discovery-rfc) (e.g., `kask add cloudflare.com`). Artifacts are verified against the index digest and pinned by it.
+- **Well-known skills site**: `<domain>` or `https://<domain>[/<path>]` for sites publishing [`/.well-known/agent-skills/`](https://github.com/cloudflare/agent-skills-discovery-rfc) at the root or under a subpath (e.g., `kask add cloudflare.com` or `kask add https://craftwork.design/skills/swiftui-pro`). Artifacts are verified against the index digest and pinned by it.
 - **Skill**: `<repo>#<skill-name>` (e.g., `vercel-labs/agent-skills#web-design-guidelines`). Slashes always mean `owner/repo`, never a skill name.
 - **Ref pinning**: `<repo>@<ref>` or `<repo>@<ref>#<skill-name>`.
 - **Shorthand**: `<skill>` or `<owner>#<skill>` resolves only when unambiguous in the local vault.

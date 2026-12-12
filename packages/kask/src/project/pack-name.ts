@@ -1,17 +1,44 @@
-import { WELL_KNOWN_OWNER } from "../core/well-known-address";
+import { createHash } from "node:crypto";
 import { sanitizeSkillName } from "../core/spec";
+import {
+  isWellKnownOwner,
+  WELL_KNOWN_REPO,
+  wellKnownSubpathPrefix,
+} from "../core/well-known-address";
 
 export function defaultPackPublicName(
-  source: { host: string; owner: string; repo: string },
+  source: {
+    host: string;
+    owner: string;
+    repo: string;
+    sourceType?: "git" | "local" | "well-known" | undefined;
+  },
   existingNames: Set<string>,
 ) {
   const { repo } = source;
 
-  if (source.owner === WELL_KNOWN_OWNER) {
-    const site = source.host.replace(/:\d+$/, "");
-    const siteName = sanitizeSkillName(site.replace(/^www\./, "").replace(/\.[^.]+$/, ""));
+  const isWellKnown =
+    source.sourceType === "well-known" ||
+    (source.sourceType === undefined && repo === WELL_KNOWN_REPO && isWellKnownOwner(source.owner));
 
-    return existingNames.has(siteName) ? sanitizeSkillName(site) : siteName;
+  if (isWellKnown) {
+    const site = source.host.replace(/:\d+$/, "");
+    const shortSite = site.replace(/^www\./, "").replace(/\.[^.]+$/, "");
+    const subpath = wellKnownSubpathPrefix(source.owner);
+    const primary = sanitizeSkillName(subpath ? `${shortSite}-${subpath}` : shortSite);
+
+    if (!existingNames.has(primary)) return primary;
+
+    const fallback = sanitizeSkillName(subpath ? `${site}-${subpath}` : site);
+
+    if (!existingNames.has(fallback)) return fallback;
+
+    const suffix = createHash("sha256")
+      .update(`${source.host}/${source.owner}`)
+      .digest("hex")
+      .slice(0, 6);
+
+    return sanitizeSkillName(`${primary.slice(0, 57)}-${suffix}`);
   }
 
   const owner = source.owner.replaceAll("/", "-");

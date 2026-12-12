@@ -186,6 +186,8 @@ export async function createBareGitSkillRepo(
 
     await execGit(["push", "-u", "origin", "main"], workDir);
 
+    await execGit(["update-server-info"], bareDir);
+
     return execGit(["rev-parse", "HEAD"], workDir);
   }
 

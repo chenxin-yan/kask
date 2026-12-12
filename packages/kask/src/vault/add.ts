@@ -1,12 +1,21 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import { parseAddress } from "../core/addressing";
+import { parseAddress, type ParsedSource } from "../core/addressing";
 import { readConfig } from "../core/config";
 import { KaskError } from "../core/errors";
+import { parseSubpathWellKnownCandidate } from "../core/well-known-address";
 import { readVaultLock, withVaultLock, writeVaultLock } from "./catalog";
 import { evaluateTrust, fetchSource, storeDiscoveredSkills } from "./discover";
-import { loadWellKnownIndex } from "./well-known";
-import type { RuntimeEnv, VaultLock, VaultRepoRecord, VaultSkillRecord } from "../types";
+import { assertWellKnownArtifactTrusted } from "./pinned";
+import { parseWellKnownLocator } from "./site-pins";
+import { errorMessage, loadWellKnownIndex } from "./well-known";
+import type {
+  KaskConfig,
+  RuntimeEnv,
+  VaultLock,
+  VaultRepoRecord,
+  VaultSkillRecord,
+} from "../types";
 
 export function resolveLocalRepoIdentity(
   vault: VaultLock,
@@ -59,6 +68,103 @@ interface AddToVaultResult {
   warnings: string[];
 }
 
+type FetchableSource = Extract<ParsedSource, { kind: "git" | "local" | "well-known" }>;
+
+async function resolveAddSource(
+  rawSource: string,
+  parsed: FetchableSource,
+  config: KaskConfig,
+  env: RuntimeEnv,
+  allowUntrusted: boolean | undefined,
+  warnings: string[],
+) {
+  const wkCandidate = parsed.kind === "git" ? parseSubpathWellKnownCandidate(rawSource) : null;
+
+  if (!wkCandidate) {
+    const trust = evaluateTrust(parsed, config);
+
+    if (trust.action === "deny" && !allowUntrusted) {
+      throw new KaskError("TRUST_DENIED", trust.reason ?? `Untrusted source: ${parsed.repoKey}`);
+    }
+
+    if (trust.action === "warn" && trust.reason) {
+      warnings.push(trust.reason);
+    }
+
+    if (parsed.kind === "well-known") {
+      const locator = parseWellKnownLocator(parsed.locator).locator;
+
+      const assertUrl = (url: string) =>
+        assertWellKnownArtifactTrusted(allowUntrusted ? undefined : config, locator, url);
+
+      const preloadedIndex = await loadWellKnownIndex(locator, assertUrl);
+
+      return { source: parsed, preloadedIndex, wkProbeError: undefined };
+    }
+
+    return { source: parsed, preloadedIndex: undefined, wkProbeError: undefined };
+  }
+
+  const gitTrust = evaluateTrust(parsed, config);
+  const wkTrust = evaluateTrust(wkCandidate, config);
+  const gitAllowed = Boolean(allowUntrusted) || gitTrust.action !== "deny";
+  const wkAllowed = Boolean(allowUntrusted) || wkTrust.action !== "deny";
+
+  if (!gitAllowed && !wkAllowed) {
+    throw new KaskError(
+      "TRUST_DENIED",
+      `Source "${parsed.repoKey}" (or "${wkCandidate.repoKey}") is not in trust allowlist (mode: ${config.trust.mode}).`,
+    );
+  }
+
+  let wkProbeError: unknown;
+
+  if (wkAllowed) {
+    const locator = parseWellKnownLocator(wkCandidate.locator).locator;
+
+    const assertUrl = (url: string) =>
+      assertWellKnownArtifactTrusted(allowUntrusted ? undefined : config, locator, url);
+
+    try {
+      const preloadedIndex = await loadWellKnownIndex(locator, assertUrl);
+
+      if (wkTrust.action === "warn" && wkTrust.reason) {
+        warnings.push(wkTrust.reason);
+      }
+
+      return { source: wkCandidate, preloadedIndex, wkProbeError: undefined };
+    } catch (err) {
+      if (!gitAllowed) throw err;
+
+      if (err instanceof KaskError && err.code === "TRUST_DENIED") {
+        throw err;
+      }
+
+      if (
+        err instanceof KaskError &&
+        err.code === "INVALID_SCHEMA" &&
+        err.details?.["schema"] !== undefined
+      ) {
+        throw err;
+      }
+
+      const existingVault = await readVaultLock(env).catch(() => null);
+
+      if (existingVault?.repos[wkCandidate.repoKey]?.sourceType === "well-known") {
+        throw err;
+      }
+
+      wkProbeError = err;
+    }
+  }
+
+  if (gitTrust.action === "warn" && gitTrust.reason) {
+    warnings.push(gitTrust.reason);
+  }
+
+  return { source: parsed, preloadedIndex: undefined, wkProbeError };
+}
+
 export async function addToVault(rawSource: string, options: AddToVaultOptions = {}) {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
@@ -67,38 +173,41 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
   if (parsed.kind === "preset" || parsed.kind === "shorthand") {
     throw new KaskError(
       "INVALID_REF",
-      `Cannot add "${rawSource}": specify a repository (<owner>/<repo>, git URL, or local path) or a website publishing /.well-known/agent-skills/ (<domain> or https://<domain>).`,
+      `Cannot add "${rawSource}": specify a repository (<owner>/<repo>, git URL, or local path) or a website publishing /.well-known/agent-skills/ (<domain> or https://<domain>[/<path>]).`,
     );
   }
 
   const config = await readConfig(env);
 
-  const trust = evaluateTrust(parsed, config);
   const warnings: string[] = [];
 
-  if (trust.action === "deny" && !options.allowUntrusted) {
-    throw new KaskError("TRUST_DENIED", trust.reason ?? `Untrusted source: ${parsed.repoKey}`);
-  }
-
-  if (trust.action === "warn" && trust.reason) {
-    warnings.push(trust.reason);
-  }
+  const { source, preloadedIndex, wkProbeError } = await resolveAddSource(
+    rawSource,
+    parsed,
+    config,
+    env,
+    options.allowUntrusted,
+    warnings,
+  );
 
   const requestedSkills = new Set<string>(options.skills ?? []);
 
-  if (parsed.skillName) {
-    requestedSkills.add(parsed.skillName);
+  if (source.skillName) {
+    requestedSkills.add(source.skillName);
   }
 
   let wholeRepoRequested = options.all === true;
 
-  if (parsed.kind === "well-known" && !wholeRepoRequested && requestedSkills.size === 0) {
-    const index = await loadWellKnownIndex(parsed.locator);
-
+  if (
+    source.kind === "well-known" &&
+    preloadedIndex &&
+    !wholeRepoRequested &&
+    requestedSkills.size === 0
+  ) {
     const picked =
-      options.pickSkills && index.entries.length > 1
+      options.pickSkills && preloadedIndex.entries.length > 1
         ? await options.pickSkills(
-            index.entries.map(({ name, description }) => ({ name, description })),
+            preloadedIndex.entries.map(({ name, description }) => ({ name, description })),
           )
         : "all";
 
@@ -111,12 +220,27 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
     for (const name of picked === "all" ? [] : picked) requestedSkills.add(name);
   }
 
-  const fetched = await fetchSource(parsed, {
-    env,
-    skipFailedSkills: true,
-    ...(options.allowUntrusted ? {} : { config }),
-    ...(!wholeRepoRequested && requestedSkills.size > 0 ? { only: [...requestedSkills] } : {}),
-  });
+  let fetched: Awaited<ReturnType<typeof fetchSource>>;
+
+  try {
+    fetched = await fetchSource(source, {
+      env,
+      skipFailedSkills: true,
+      ...(options.allowUntrusted ? {} : { config }),
+      ...(preloadedIndex ? { preloadedIndex } : {}),
+      ...(!wholeRepoRequested && requestedSkills.size > 0 ? { only: [...requestedSkills] } : {}),
+    });
+  } catch (err) {
+    if (wkProbeError !== undefined && err instanceof KaskError && err.code === "FETCH_FAILED") {
+      throw new KaskError(
+        "FETCH_FAILED",
+        `${err.message} (well-known check failed: ${errorMessage(wkProbeError)})`,
+        { cause: err, ...(err.details ? { details: err.details } : {}) },
+      );
+    }
+
+    throw err;
+  }
 
   try {
     for (const req of wholeRepoRequested ? [] : requestedSkills) {

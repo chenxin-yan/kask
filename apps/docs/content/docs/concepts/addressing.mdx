@@ -14,7 +14,7 @@ icon: compass
 | Other git host | `host/owner/repo` | `gitlab.com/acme/skills` |
 | Full git URL | `https://...` or `git@...` | `https://github.com/acme/skills.git` |
 | Local directory | `./path` or `/abs/path` | `./local-skill` |
-| Well-known skills site | `<domain>` or `https://<domain>` | `cloudflare.com` |
+| Well-known skills site | `<domain>` or `https://<domain>[/<path>]` | `cloudflare.com` |
 | Specific skill | `<repo>#<skill-name>` | `anthropics/skills#frontend-design` |
 | Ref-pinned repo | `<repo>@<ref>` | `anthropics/skills@v1.2.0` |
 | Ref-pinned skill | `<repo>@<ref>#<skill-name>` | `anthropics/skills@abc1234#frontend-design` |
@@ -27,18 +27,26 @@ icon: compass
 
 ## Well-Known Skill Sites
 
-Sites that publish skills at [`/.well-known/agent-skills/`](https://github.com/cloudflare/agent-skills-discovery-rfc) can be added by domain:
+Sites that publish skills at [`/.well-known/agent-skills/`](https://github.com/cloudflare/agent-skills-discovery-rfc) — either at the site root or under a subpath — can be added by domain or URL:
 
 ```sh
-kask add cloudflare.com                      # every skill in the site's index
-kask add vercel.com#deploy-to-vercel         # one skill
+kask add cloudflare.com                                  # every skill in the root index
+kask add vercel.com#deploy-to-vercel                     # one skill from the root index
+kask add https://craftwork.design/skills/swiftui-pro     # subpath discovery index
 kask add https://example.com/.well-known/agent-skills/index.json
 ```
 
-A bare domain, an `http(s)://` origin with no path, or any URL under `/.well-known/agent-skills/` is a
-well-known source. Its vault key is `<host>/.well-known/agent-skills`, for example
-`cloudflare.com/.well-known/agent-skills#agents-sdk`; shorthand such as `kask use agents-sdk` works
-once it is in the vault.
+A bare domain, an `http(s)://` origin with no path, a single-segment non-git `http(s)://` URL, or
+any root or subpath URL under `/.well-known/agent-skills/` is parsed directly as a well-known
+source. For other non-git-host `http(s)://` URLs (without `.git`, `@ref`, or credentials), `kask add`
+probes `<url>/.well-known/agent-skills/index.json` (and `<url>/.well-known/skills/index.json`)
+before falling back to `git clone`.
+
+Vault keys are `<host>/.well-known/agent-skills` for root sites and
+`<host>/<path>/.well-known/agent-skills` for subpath indexes — for example
+`cloudflare.com/.well-known/agent-skills#agents-sdk` or
+`craftwork.design/skills/swiftui-pro/.well-known/agent-skills#swiftui-pro`; shorthand such as
+`kask use agents-sdk` and the original URL also work once the skill is in the vault.
 
 - kask reads the index (discovery schema `0.2.0`), downloads only the skills you select, and rejects
   any artifact whose SHA-256 differs from the index `digest`.
@@ -50,9 +58,11 @@ once it is in the vault.
   mismatch until you `kask update` and `kask upgrade`.
 - Sites still serving the legacy `0.1.0` index at `/.well-known/skills/` (no digests) are supported
   with a warning; kask pins those skills by tree digest.
-- `trust.hosts` in `config.json` governs well-known domains the same way it governs git hosts. In
-  `strict` mode, artifacts hosted on another domain (for example GitHub release assets) also need
-  that host in `trust.hosts`, and so does every host a download redirects to.
+- `trust.hosts` and `trust.repos` in `config.json` govern well-known domains and subpath indexes
+  the same way they govern git hosts and repos. In `strict` mode, artifacts hosted outside a
+  path-scoped `trust.repos` subpath (including same-host endpoints like `/api/...` or another
+  domain such as GitHub release assets) require the target host in `trust.hosts`, and so does every
+  host a download redirects to.
 
 ## Shorthand Resolution
 

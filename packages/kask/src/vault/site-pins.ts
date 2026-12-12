@@ -4,6 +4,11 @@ import { join } from "node:path";
 import { KaskError } from "../core/errors";
 import { putTree } from "../core/store";
 import {
+  normalizeWellKnownSegments,
+  WELL_KNOWN_OWNER,
+  WELL_KNOWN_REPO,
+} from "../core/well-known-address";
+import {
   type AssertUrl,
   errorMessage,
   fetchBytes,
@@ -18,18 +23,48 @@ import {
 } from "./well-known";
 import type { RuntimeEnv, VaultRepoRecord } from "../types";
 
-export function parseWellKnownOrigin(locator: string) {
+export function parseWellKnownLocator(locator: string) {
   const url = URL.parse(locator);
 
-  if (!url || !isHttpUrl(url) || url.origin !== locator) {
+  if (!url || !isHttpUrl(url) || url.username || url.password || url.search || url.hash) {
     throw new KaskError(
       "SECURITY_VIOLATION",
-      `Invalid well-known source locator "${locator}": expected an http(s) origin.`,
+      `Invalid well-known source locator "${locator}": expected an http(s) origin or subpath URL.`,
       { details: { locator } },
     );
   }
 
-  return url;
+  const segments = normalizeWellKnownSegments(url.pathname);
+
+  if (segments === null) {
+    throw new KaskError(
+      "SECURITY_VIOLATION",
+      `Invalid well-known source locator "${locator}": path contains unsafe segments.`,
+      { details: { locator } },
+    );
+  }
+
+  const prefix = segments.join("/");
+  const canonical = prefix ? `${url.origin}/${prefix}` : url.origin;
+
+  if (canonical !== locator) {
+    throw new KaskError(
+      "SECURITY_VIOLATION",
+      `Invalid well-known source locator "${locator}": expected a canonical http(s) URL.`,
+      { details: { locator } },
+    );
+  }
+
+  const host = url.host.toLowerCase();
+  const owner = prefix ? `${prefix}/${WELL_KNOWN_OWNER}` : WELL_KNOWN_OWNER;
+
+  return {
+    url,
+    host,
+    owner,
+    repoKey: `${host}/${owner}/${WELL_KNOWN_REPO}`,
+    locator: canonical,
+  };
 }
 
 function isLegacySourcePath(sourcePath: string) {
@@ -87,7 +122,7 @@ export async function fetchPinnedWellKnownTree(
   env: RuntimeEnv,
   options?: { repair?: boolean; assertUrl?: AssertUrl },
 ) {
-  parseWellKnownOrigin(source.locator);
+  parseWellKnownLocator(source.locator);
 
   const entry = await resolvePinnedEntry(source, options?.assertUrl);
 
@@ -125,7 +160,7 @@ async function latestLegacyDigests(entries: WellKnownEntry[], names: string[]) {
 
 export async function checkWellKnownUpstream(repoRec: VaultRepoRecord) {
   try {
-    const index = await loadWellKnownIndex(parseWellKnownOrigin(repoRec.source).origin);
+    const index = await loadWellKnownIndex(parseWellKnownLocator(repoRec.source).locator);
 
     const installed = Object.values(repoRec.skills);
     const pins = new Map(index.entries.map((e) => [e.name, e.pin]));

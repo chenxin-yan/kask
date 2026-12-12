@@ -8,12 +8,14 @@ import { extractSkillTags, validateSkillDirectory } from "../core/spec";
 import { putTree, verifyTree } from "../core/store";
 import { cloneGitRepoToTemp } from "./git";
 import { assertWellKnownArtifactTrusted, isGitRepositoryPath, isTrustAllowlisted } from "./pinned";
+import { parseWellKnownLocator } from "./site-pins";
 import {
   loadWellKnownIndex,
   materializeWellKnownSkill,
   WELL_KNOWN_COMMIT,
   type AssertUrl,
   type WellKnownEntry,
+  type WellKnownIndex,
 } from "./well-known";
 import type { KaskConfig, RuntimeEnv, SpecValidationResult, VaultSkillRecord } from "../types";
 
@@ -232,6 +234,7 @@ interface FetchSourceOptions {
   config?: KaskConfig;
   skipFailedSkills?: boolean;
   exclude?: string[];
+  preloadedIndex?: WellKnownIndex;
 }
 
 async function loadWellKnownSkill(
@@ -276,11 +279,11 @@ async function fetchWellKnownSource(
   options: FetchSourceOptions,
 ) {
   const env = options.env ?? process.env;
+  const locator = parseWellKnownLocator(parsed.locator).locator;
 
-  const assertUrl = (url: string) =>
-    assertWellKnownArtifactTrusted(options.config, parsed.host, url);
+  const assertUrl = (url: string) => assertWellKnownArtifactTrusted(options.config, locator, url);
 
-  const index = await loadWellKnownIndex(parsed.locator, assertUrl);
+  const index = options.preloadedIndex ?? (await loadWellKnownIndex(locator, assertUrl));
 
   const excluded = new Set(options.exclude ?? []);
 

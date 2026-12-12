@@ -32,7 +32,7 @@ Use the CLI for vault network/maintenance operations (`add`, `outdated`, `update
 ```sh
 kask add <owner>/<repo>                      # fetch whole repo into passive vault
 kask add <owner>/<repo> -s <skill>           # fetch one skill without moving existing pins
-kask add <domain>#<skill>                    # fetch from a site's /.well-known/agent-skills/ index
+kask add <domain>[/<path>]#<skill>           # fetch from a site or subpath /.well-known/agent-skills/ index
 kask use <owner>/<repo>#<skill>              # activate single skill (flat, symlink)
 kask use <owner>/<repo> --pack               # activate multi-skill repo as one router pack
 ```
