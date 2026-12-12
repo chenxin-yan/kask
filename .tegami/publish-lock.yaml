@@ -1,6 +1,6 @@
 core:changelogs:
-  - content: "---\npackages:\n  \"@chocockc/kask\":\n    type: patch\n---\n\n## Fixes\n\n- `kask add`, `kask update`, and `kask migrate` now reject skills containing a symlink whose target is missing or loops, instead of storing a broken link. Skills already pinned in a lockfile still install.\n- `trust.hosts`, `trust.orgs`, and `trust.repos` entries without a port now match the same host on any port (for example `git.example.com` trusts `git.example.com:8443`). Entries with a port match only that port, including for git URLs.\n"
-    filename: 2026-12-11-symlink-and-trust-port.md
+  - content: "---\npackages:\n  \"@chocockc/kask\":\n    type: patch\n---\n\n## Fixes\n\n- Support subpath well-known Agent Skills discovery URLs (such as `https://craftwork.design/skills/swiftui-pro`, single-segment non-git `http(s)://` URLs, and direct subpath `/.well-known/agent-skills/` or `/.well-known/skills/` URLs) across `add`, `use`, `unuse`, `outdated`, `update`, `upgrade`, `install --frozen`, `vault restore`, `doctor`, and router packs.\n- For non-known-git-host `http(s)://` URLs without `.git`, `@ref`, or credentials, `kask add` probes `<url>/.well-known/agent-skills/index.json` (and `/.well-known/skills/index.json`) before falling back to `git clone`, while enforcing strict trust allowlists and subpath artifact scoping before network access.\n"
+    filename: 2026-12-13-subpath-well-known-discovery.md
     v: 0.0.0
 core:packages:
   - id: npm:kask-workspace
@@ -8,7 +8,7 @@ core:packages:
   - id: npm:kask-docs
     updated: false
   - changelogIds:
-      - 2026-12-11-symlink-and-trust-port.md
+      - 2026-12-13-subpath-well-known-discovery.md
     id: npm:@chocockc/kask
     updated: true
 npm:packages:
