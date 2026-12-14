@@ -1,5 +1,5 @@
-import { declareOutput, defineCommand } from "@crustjs/core";
-import { confirmation, nextSteps } from "@crustjs/extensions";
+import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { confirmation, nextSteps } from "crustjs/extensions";
 import { multifilter } from "@crustjs/prompts";
 import { bold, cyan, dim, green, yellow } from "@crustjs/style";
 import { readConfig } from "../core/config";
@@ -12,7 +12,6 @@ import { readVaultLock } from "../vault/catalog";
 import {
   buildVaultTargetChoices,
   canGuide,
-  isJsonOutput,
   promptVaultTargetPick,
   promptWholeRepoActivationMode,
 } from "./interactive";
@@ -133,7 +132,7 @@ export const useCommand = defineCommand(
         let flatOpt = flags.flat;
 
         if (targets.length === 0) {
-          if (!canGuide(flags)) {
+          if (!canGuide(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill, repo, or @preset to activate.",
@@ -261,7 +260,7 @@ export const unuseCommand = defineCommand(
         let targets = args.targets;
 
         if (targets.length === 0) {
-          if (!canGuide(flags)) {
+          if (!canGuide(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill or repo to deactivate.",
@@ -386,7 +385,7 @@ export const upgradeCommand = defineCommand(
       })
       .output(declareOutput<Record<string, unknown>>())
       .action(async ({ flags, ctx, stdout, stderr }) => {
-        if (!flags["dry-run"] && canGuide(flags)) {
+        if (!flags["dry-run"] && canGuide(stdout)) {
           const preview = await syncProject({
             projectDir: flags.project,
             global: flags.global,
@@ -432,7 +431,7 @@ export const upgradeCommand = defineCommand(
 
         printSyncChanges(result.changes, Boolean(flags["dry-run"]), stdout);
 
-        if (!isJsonOutput(flags) && flags["dry-run"]) {
+        if (!rendersResult(stdout) && flags["dry-run"]) {
           const steps = await ctx.nextSteps;
 
           steps.add(

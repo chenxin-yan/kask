@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { declareOutput, defineCommand } from "@crustjs/core";
+import { declareOutput, defineCommand } from "crustjs";
 import { filter, input } from "@crustjs/prompts";
 import { bold, cyan, dim, green, yellow } from "@crustjs/style";
 import { resolveVaultRef } from "../core/addressing";
@@ -130,7 +130,7 @@ export const searchCommand = defineCommand(
         let query = args.query.join(" ").trim();
 
         if (!query) {
-          if (!canGuide(flags)) {
+          if (!canGuide(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify search query terms (e.g. `kask search react`).",
@@ -224,7 +224,7 @@ export const inspectCommand = defineCommand(
         let ref = args.ref;
 
         if (!ref) {
-          if (!canGuide(flags)) {
+          if (!canGuide(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify a skill reference to inspect (e.g. `kask inspect owner/repo#skill`).",
@@ -267,7 +267,7 @@ export const inspectCommand = defineCommand(
 
           if (names.length === 1 && names[0] !== undefined) {
             skillName = names[0];
-          } else if (names.length > 1 && canGuide(flags)) {
+          } else if (names.length > 1 && canGuide(stdout)) {
             skillName = await filter({
               message: `Select a skill from ${resolved.repoKey} to inspect`,
               placeholder: "Type to filter skills...",

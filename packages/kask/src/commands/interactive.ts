@@ -1,12 +1,9 @@
+import { rendersResult, type OutputStream } from "crustjs";
 import { canPrompt, multifilter, select } from "@crustjs/prompts";
 import type { KaskConfig, RouterStrategy, VaultLock } from "../types";
 
-export function isJsonOutput(flags: object) {
-  return "json" in flags && flags.json === true;
-}
-
-export function canGuide(flags: object) {
-  return !isJsonOutput(flags) && canPrompt();
+export function canGuide(stdout: OutputStream) {
+  return !rendersResult(stdout) && canPrompt();
 }
 
 export function truncateHint(text: string, maxLength = 72) {

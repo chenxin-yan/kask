@@ -1,4 +1,4 @@
-import { declareOutput, defineCommand } from "@crustjs/core";
+import { declareOutput, defineCommand } from "crustjs";
 import { bold, dim, green, yellow } from "@crustjs/style";
 import {
   detectInstall,

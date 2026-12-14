@@ -1,8 +1,9 @@
-import { declareOutput, defineCommand } from "@crustjs/core";
-import { confirmation, nextSteps } from "@crustjs/extensions";
+import { table } from "@crustjs/format";
+import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { confirmation, nextSteps } from "crustjs/extensions";
 import { multiselect, select } from "@crustjs/prompts";
-import type {} from "@crustjs/prompts/extension";
-import { bold, cyan, dim, green, table } from "@crustjs/style";
+import type {} from "crustjs/extensions/prompts";
+import { bold, cyan, dim, green } from "@crustjs/style";
 import { getAgentCapability } from "../agents/capabilities";
 import { inspectAgents } from "../agents/detect";
 import { readConfig, updateConfig } from "../core/config";
@@ -12,7 +13,6 @@ import { useCommand } from "./activate";
 import {
   buildVaultTargetChoices,
   canGuide,
-  isJsonOutput,
   promptVaultTargetPick,
   truncateHint,
 } from "./interactive";
@@ -79,7 +79,7 @@ export const agentsCommand = defineCommand(
         let config = await readConfig();
 
         if (flags.configure) {
-          if (!canGuide(flags)) {
+          if (!canGuide(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "`--configure` requires an interactive terminal (TTY) and cannot be combined with `--json`. Pass `--mode`, `--pin`, `--unpin`, `--disable`, or `--enable` instead.",
@@ -210,25 +210,25 @@ export const agentsCommand = defineCommand(
               "No coding agents detected on this machine. Run `kask agents --all` to list all supported agents.",
             ),
           );
-        } else {
-          const rows = visible.map((a) => [
-            a.capability.id,
-            a.capability.universal ? "universal" : "adapter",
-            a.detected ? green("yes") : dim("no"),
-            a.disabled
+        } else if (!rendersResult(stdout)) {
+          const rows = visible.map((a) => ({
+            Agent: a.capability.id,
+            Class: a.capability.universal ? "universal" : "adapter",
+            Detected: a.detected ? green("yes") : dim("no"),
+            Status: a.disabled
               ? "disabled"
               : a.pinned
                 ? "pinned"
                 : a.active
                   ? green("active")
                   : dim("inactive"),
-            a.capability.projectDir,
-            a.capability.promptPicker,
-          ]);
+            "Project Dir": a.capability.projectDir,
+            Picker: a.capability.promptPicker,
+          }));
 
           stdout(
-            table(["Agent", "Class", "Detected", "Status", "Project Dir", "Picker"], rows, {
-              border: false,
+            table(rows, {
+              columns: ["Agent", "Class", "Detected", "Status", "Project Dir", "Picker"],
             }),
           );
         }
@@ -266,6 +266,8 @@ const presetListCommand = defineCommand(
     sub.output(declareOutput<Record<string, unknown>>()).action(async ({ stdout }) => {
       const config = await readConfig();
 
+      if (rendersResult(stdout)) return { presets: config.presets };
+
       const entries = Object.entries(config.presets).sort(([a], [b]) => (a < b ? -1 : 1));
 
       if (entries.length === 0) {
@@ -274,9 +276,14 @@ const presetListCommand = defineCommand(
         return { presets: {} };
       }
 
-      const rows = entries.map(([name, refs]) => [`@${name}`, refs.join(", ")]);
-
-      stdout(table(["Preset", "Targets"], rows, { border: false }));
+      stdout(
+        table(entries, {
+          columns: [
+            { header: "Preset", value: ([name]) => `@${name}` },
+            { header: "Targets", value: ([, refs]) => refs.join(", ") },
+          ],
+        }),
+      );
 
       return { presets: config.presets };
     }),
@@ -308,7 +315,7 @@ const presetSetCommand = defineCommand(
         },
       )
       .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ args, flags, ctx, stdout }) => {
+      .action(async ({ args, ctx, stdout }) => {
         const name = args.name.replace(/^@/, "").trim();
 
         if (!name) {
@@ -318,7 +325,7 @@ const presetSetCommand = defineCommand(
         let rawTargets = args.targets;
 
         if (rawTargets.length === 0) {
-          if (!canGuide(flags)) {
+          if (!canGuide(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill or repository reference for the preset.",
@@ -359,7 +366,7 @@ const presetSetCommand = defineCommand(
 
         stdout(`${green("Saved")} preset ${cyan(`@${name}`)}: ${targets.join(", ")}`);
 
-        if (!isJsonOutput(flags)) {
+        if (!rendersResult(stdout)) {
           const steps = await ctx.nextSteps;
 
           steps.add(
@@ -390,13 +397,13 @@ const presetRemoveCommand = defineCommand(
           "Preset name (without leading @; opens interactive picker if omitted in a terminal)",
       })
       .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ args, flags, ctx, stdout }) => {
+      .action(async ({ args, ctx, stdout }) => {
         const config = await readConfig();
 
         let name = args.name?.replace(/^@/, "").trim();
 
         if (!name) {
-          if (!canGuide(flags)) {
+          if (!canGuide(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify a preset name to remove (e.g. `kask preset remove frontend`).",
@@ -425,7 +432,7 @@ const presetRemoveCommand = defineCommand(
           throw new KaskError("NOT_FOUND", `Preset "@${name}" does not exist.`);
         }
 
-        if (canGuide(flags)) {
+        if (canGuide(stdout)) {
           const ask = await ctx.confirm;
 
           await ask(`Remove preset @${name}?`);

@@ -1,14 +1,14 @@
-import { declareOutput, defineCommand } from "@crustjs/core";
-import { nextSteps } from "@crustjs/extensions";
+import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { nextSteps } from "crustjs/extensions";
 import { canPrompt, multifilter, select } from "@crustjs/prompts";
-import type {} from "@crustjs/prompts/extension";
+import type {} from "crustjs/extensions/prompts";
 import { bold, cyan, green, yellow } from "@crustjs/style";
 import { KaskError } from "../core/errors";
 import { useTargets } from "../project/use";
 import { addToVault } from "../vault/add";
 import { useCommand } from "./activate";
 import { inspectCommand } from "./browse";
-import { canGuide, isJsonOutput, truncateHint } from "./interactive";
+import { canGuide, truncateHint } from "./interactive";
 import { displayRepo, formatRows, plural, printActivation, startSpinner } from "./output";
 import type { RouterStrategy } from "../types";
 
@@ -123,7 +123,7 @@ export const addCommand = defineCommand(
         }
 
         if (flags.pick) {
-          if (isJsonOutput(flags)) {
+          if (rendersResult(stdout)) {
             throw new KaskError(
               "INVALID_ARGS",
               "`--pick` is interactive and cannot be combined with `--json`. Pass `-s <skill>` or `--all` instead.",
@@ -138,7 +138,7 @@ export const addCommand = defineCommand(
           }
         }
 
-        const fetching = startSpinner(flags, `Fetching ${args.source}`);
+        const fetching = startSpinner(stdout, `Fetching ${args.source}`);
         const fetched = `Fetched ${args.source}`;
 
         let result: Awaited<ReturnType<typeof addToVault>>;
@@ -149,7 +149,7 @@ export const addCommand = defineCommand(
             all: flags.all,
             allowUntrusted: flags["allow-untrusted"],
             pickSkills:
-              flags.pick || (canGuide(flags) && !flags.all)
+              flags.pick || (canGuide(stdout) && !flags.all)
                 ? async (available) => {
                     fetching?.stop("success", fetched);
 
@@ -237,7 +237,7 @@ export const addCommand = defineCommand(
           }
 
           printActivation(activation, stdout);
-        } else if (!isJsonOutput(flags)) {
+        } else if (!rendersResult(stdout)) {
           const steps = await ctx.nextSteps;
 
           const scriptedSkill = result.addedSkills.find((s) => s.hasScripts);

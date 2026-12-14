@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { InteractiveRun } from "@crustjs/testing/interactive";
+import type { InteractiveRun } from "crustjs/testing/interactive";
 import { readConfig } from "../src/core/config";
 import { readVaultLock } from "../src/vault/catalog";
 import {

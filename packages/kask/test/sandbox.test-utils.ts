@@ -1,9 +1,10 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { captureExecute } from "@crustjs/testing";
-import { runInteractive, type InteractiveRun } from "@crustjs/testing/interactive";
+import { captureExecute } from "crustjs/testing";
+import { runInteractive, type InteractiveRun } from "crustjs/testing/interactive";
 import { createApp } from "../src/app";
+import { normalizeCliArgv } from "../src/argv";
 
 export interface TestSandbox {
   root: string;
@@ -94,7 +95,7 @@ export async function createTestSandbox() {
       ...options?.env,
     };
 
-    return captureExecute(app, argv, {
+    return captureExecute(app, normalizeCliArgv(argv), {
       cwd: options?.cwd ?? root,
       env: mergedEnv,
       stdin: options?.stdin,
@@ -112,7 +113,7 @@ export async function createTestSandbox() {
       ...options?.env,
     };
 
-    return runInteractive(app, argv, {
+    return runInteractive(app, normalizeCliArgv(argv), {
       cwd: options?.cwd ?? root,
       env: mergedEnv,
     });

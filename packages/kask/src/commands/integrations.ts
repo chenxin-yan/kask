@@ -1,12 +1,13 @@
-import { declareOutput, defineCommand } from "@crustjs/core";
-import { confirmation, nextSteps } from "@crustjs/extensions";
+import { table } from "@crustjs/format";
+import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { confirmation, nextSteps } from "crustjs/extensions";
 import { MCP_CLIENTS, renderClaudeAddCommand, renderClientConfig } from "@crustjs/mcp";
 import { multiselect } from "@crustjs/prompts";
-import { bold, dim, green, table, yellow } from "@crustjs/style";
+import { bold, dim, green, yellow } from "@crustjs/style";
 import { serveKaskMcpStdio } from "../mcp/index";
 import { runMigrate, type MigrateReport } from "../migrate/index";
 import { resolveMcpLaunch } from "../setup/mcp";
-import { canGuide, isJsonOutput } from "./interactive";
+import { canGuide } from "./interactive";
 
 type MigrateChoice = "apply" | "clean-links";
 
@@ -30,15 +31,20 @@ function printMigrateReport(report: MigrateReport, writeLine: (line: string) => 
   } else {
     writeLine("");
 
-    const rows = report.items.map((item) => [
-      item.name,
-      item.scope,
-      item.action,
-      item.destinationRepoKey ?? "-",
-      item.reason.length > 64 ? `${item.reason.slice(0, 61)}...` : item.reason,
-    ]);
-
-    writeLine(table(["Skill", "Scope", "Action", "Destination", "Notes"], rows, { border: false }));
+    writeLine(
+      table(report.items, {
+        columns: [
+          { header: "Skill", value: (item) => item.name },
+          { header: "Scope", value: (item) => item.scope },
+          { header: "Action", value: (item) => item.action },
+          { header: "Destination", value: (item) => item.destinationRepoKey ?? "-" },
+          {
+            header: "Notes",
+            value: ({ reason }) => (reason.length > 64 ? `${reason.slice(0, 61)}...` : reason),
+          },
+        ],
+      }),
+    );
   }
 
   if (report.legacyLinks.length > 0) {
@@ -155,7 +161,7 @@ export const migrateCommand = defineCommand(
       .action(async ({ flags, ctx, stdout, stderr }) => {
         const hasExplicitMode = Boolean(flags["dry-run"] || flags.apply || flags["clean-links"]);
 
-        if (!hasExplicitMode && canGuide(flags)) {
+        if (!hasExplicitMode && canGuide(stdout)) {
           const preview = await runMigrate({
             projectDir: flags.project,
             dryRun: true,
@@ -244,9 +250,9 @@ export const migrateCommand = defineCommand(
           includeExternal: flags["include-external"],
         });
 
-        printMigrateReport(report, stdout);
+        if (!rendersResult(stdout)) {
+          printMigrateReport(report, stdout);
 
-        if (!isJsonOutput(flags)) {
           const steps = await ctx.nextSteps;
 
           const baseFlags = {

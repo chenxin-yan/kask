@@ -1,5 +1,5 @@
-import { Crust, type ExecuteOptions } from "@crustjs/core";
-import { completion } from "@crustjs/completion";
+import { Crust } from "crustjs";
+import { completion } from "crustjs/completion";
 import {
   confirmation,
   didYouMean,
@@ -8,10 +8,9 @@ import {
   nextSteps,
   noColor,
   version,
-} from "@crustjs/extensions";
-import { prompts } from "@crustjs/prompts/extension";
-import { skills } from "@crustjs/skills";
-import { normalizeCliArgv } from "./argv";
+} from "crustjs/extensions";
+import { prompts } from "crustjs/extensions/prompts";
+import { skills } from "crustjs/skills";
 import { unuseCommand, upgradeCommand, useCommand } from "./commands/activate";
 import { addCommand } from "./commands/add";
 import { inspectCommand, listCommand, searchCommand } from "./commands/browse";
@@ -32,7 +31,7 @@ import pkg from "../package.json" with { type: "json" };
 const KASK_VERSION = pkg.version;
 
 export function createApp() {
-  const app = new Crust("kask", {
+  return new Crust("kask", {
     version: KASK_VERSION,
     description: "Local-first skill package manager and MCP server for AI coding agents",
   })
@@ -78,17 +77,4 @@ export function createApp() {
     .group("Configuration", (g) =>
       g.add(agentsCommand, presetCommand, createSelfUpdateCommand(KASK_VERSION)),
     );
-
-  const originalExecute = app.execute.bind(app);
-
-  app.execute = (options?: ExecuteOptions) => {
-    const rawArgv = options?.argv ?? process.argv.slice(2);
-
-    return originalExecute({
-      ...options,
-      argv: normalizeCliArgv(rawArgv),
-    });
-  };
-
-  return app;
 }

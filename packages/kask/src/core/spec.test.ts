@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { loadPackagedSkills } from "@crustjs/skills";
+import { loadPackagedSkills } from "crustjs/skills";
 import { makeSkillMd } from "../../test/sandbox.test-utils";
 import { parseSkillMarkdown, validateSkillDirectory } from "./spec";
 
@@ -96,7 +96,7 @@ describe("Spec parser and validator", () => {
     );
   });
 
-  test("bundled kask and kask-migrate-and-reroute skills conform strictly to Agent Skills spec and @crustjs/skills loader", async () => {
+  test("bundled kask and kask-migrate-and-reroute skills conform strictly to Agent Skills spec and crustjs/skills loader", async () => {
     const skillsRoot = resolve(import.meta.dir, "../../skills");
 
     const packaged = loadPackagedSkills(skillsRoot);

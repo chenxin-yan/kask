@@ -1,4 +1,4 @@
-import { declareOutput, defineCommand } from "@crustjs/core";
+import { declareOutput, defineCommand } from "crustjs";
 import { resolveVaultRef } from "../core/addressing";
 import { KaskError } from "../core/errors";
 import { readProjectLock } from "../project/io";

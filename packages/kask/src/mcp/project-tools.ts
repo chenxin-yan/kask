@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { declareOutput, defineCommand } from "@crustjs/core";
+import { declareOutput, defineCommand } from "crustjs";
 import { getProjectStatus } from "../project/status";
 import { unuseTargets } from "../project/unuse";
 import { useTargets } from "../project/use";

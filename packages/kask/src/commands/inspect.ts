@@ -1,12 +1,12 @@
-import { declareOutput, defineCommand } from "@crustjs/core";
-import { nextSteps } from "@crustjs/extensions";
-import { bold, cyan, dim, green, red, table, yellow } from "@crustjs/style";
+import { table } from "@crustjs/format";
+import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { nextSteps } from "crustjs/extensions";
+import { bold, cyan, dim, green, red, yellow } from "@crustjs/style";
 import { runDoctor } from "../project/doctor";
 import { getProjectStatus } from "../project/status";
 import { installFromLockfile } from "../project/sync";
 import { upgradeCommand, useCommand } from "./activate";
 import { searchCommand } from "./browse";
-import { isJsonOutput } from "./interactive";
 import { agentName, displayRepo, homePath, plural, withSpinner } from "./output";
 
 export const installCommand = defineCommand(
@@ -41,7 +41,7 @@ export const installCommand = defineCommand(
       .output(declareOutput<Record<string, unknown>>())
       .action(async ({ flags, stdout, stderr }) => {
         const result = await withSpinner(
-          flags,
+          stdout,
           { running: "Restoring skills from lockfile", done: "Restored skills from lockfile" },
           () =>
             installFromLockfile({
@@ -107,31 +107,32 @@ export const statusCommand = defineCommand(
 
         if (report.entries.length === 0) {
           stdout(dim("No kask-managed skills yet."));
-        } else {
-          const rows = report.entries.map((e) => [
-            cyan(e.publicName),
-            [
+        } else if (!rendersResult(stdout)) {
+          const rows = report.entries.map((e) => ({
+            Name: cyan(e.publicName),
+            Type: [
               e.kind === "pack" ? "router pack" : e.kind,
               e.mode === "manual" ? "manual only" : "",
               e.delivery === "copy" ? "copied" : "",
             ]
               .filter(Boolean)
               .join(" · "),
-            e.drift === "in-sync"
-              ? green("in sync")
-              : e.drift === "behind-vault"
-                ? yellow("behind vault")
-                : dim("not in vault"),
-            e.members
+            Status:
+              e.drift === "in-sync"
+                ? green("in sync")
+                : e.drift === "behind-vault"
+                  ? yellow("behind vault")
+                  : dim("not in vault"),
+            Source: e.members
               ? dim(
                   `${plural(e.members.length, "skill")}, ${e.members.filter((m) => m.promoted).length} promoted`,
                 )
               : dim(displayRepo(e.id)),
-          ]);
+          }));
 
           stdout("");
 
-          stdout(table(["Name", "Type", "Status", "Source"], rows, { border: false }));
+          stdout(table(rows, { columns: ["Name", "Type", "Status", "Source"] }));
         }
 
         if (report.external.length > 0) {
@@ -149,7 +150,7 @@ export const statusCommand = defineCommand(
           }
         }
 
-        if (!isJsonOutput(flags)) {
+        if (!rendersResult(stdout)) {
           const steps = await ctx.nextSteps;
 
           const hasBehind = report.entries.some((e) => e.drift === "behind-vault");
@@ -230,7 +231,7 @@ export const doctorCommand = defineCommand(
         }
 
         if (!report.ok) {
-          if (!isJsonOutput(flags)) {
+          if (!rendersResult(stdout)) {
             const steps = await ctx.nextSteps;
 
             const scopeFlags = {

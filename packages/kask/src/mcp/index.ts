@@ -1,4 +1,4 @@
-import { Crust } from "@crustjs/core";
+import { Crust } from "crustjs";
 import { mcp, serveStdio } from "@crustjs/mcp";
 import { resolveAllowedRoots } from "./boundary";
 import { createProjectMcpTools } from "./project-tools";
