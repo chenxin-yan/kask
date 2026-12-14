@@ -165,6 +165,34 @@ export async function inspectAgents(config: KaskConfig, env: RuntimeEnv = proces
   return results;
 }
 
+export function isAgentEffectiveInScope(
+  entry: DetectedAgent,
+  config: KaskConfig,
+  globalScope: boolean,
+) {
+  if (entry.disabled) return false;
+
+  if (needsAdapterLink(entry.capability, globalScope)) {
+    return config.agents.mode === "pinned" ? entry.pinned : entry.detected || entry.pinned;
+  }
+
+  return entry.detected || entry.pinned;
+}
+
+export function filterActiveAdapters(
+  inspected: ReadonlyArray<DetectedAgent>,
+  config: KaskConfig,
+  globalScope: boolean,
+) {
+  return inspected
+    .filter(
+      (entry) =>
+        needsAdapterLink(entry.capability, globalScope) &&
+        isAgentEffectiveInScope(entry, config, globalScope),
+    )
+    .map((entry) => entry.capability);
+}
+
 export async function resolveActiveAdapters(
   config: KaskConfig,
   globalScope: boolean,
@@ -172,18 +200,17 @@ export async function resolveActiveAdapters(
 ) {
   const all = await inspectAgents(config, env);
 
-  return all
-    .filter((entry) => entry.active && needsAdapterLink(entry.capability, globalScope))
-    .map((entry) => entry.capability);
+  return filterActiveAdapters(all, config, globalScope);
 }
 
 export function buildAgentNotes(
   publicName: string,
   mode: "flat" | "manual" | "router",
   detectedAgents: DetectedAgent[],
+  options: { config: KaskConfig; globalScope: boolean },
 ) {
-  const activeOrUniversal = detectedAgents.filter(
-    (a) => a.active || (a.capability.universal && a.detected),
+  const activeOrUniversal = detectedAgents.filter((a) =>
+    isAgentEffectiveInScope(a, options.config, options.globalScope),
   );
 
   const triggers: Array<{ agent: string; trigger: string; picker: string }> = [];
@@ -194,10 +221,10 @@ export function buildAgentNotes(
   for (const item of activeOrUniversal) {
     const cap = item.capability;
 
-    if (cap.promptPicker === "/") {
-      triggers.push({ agent: cap.id, trigger: `/${publicName}`, picker: "/" });
-    } else if (cap.promptPicker === "$") {
-      triggers.push({ agent: cap.id, trigger: `$${publicName}`, picker: "$" });
+    const prefix = cap.promptTriggerPrefix ?? (cap.promptPicker !== "none" ? cap.promptPicker : "");
+
+    if (prefix) {
+      triggers.push({ agent: cap.id, trigger: `${prefix}${publicName}`, picker: prefix });
     }
 
     if (mode === "manual") {

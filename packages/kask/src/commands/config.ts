@@ -3,7 +3,7 @@ import { confirmation, nextSteps } from "@crustjs/extensions";
 import { multiselect, select } from "@crustjs/prompts";
 import type {} from "@crustjs/prompts/extension";
 import { bold, cyan, dim, green, table } from "@crustjs/style";
-import { getAgentCapability } from "../agents/capabilities";
+import { getAgentCapability, resolveAgentGlobalSkillsDir } from "../agents/capabilities";
 import { inspectAgents } from "../agents/detect";
 import { readConfig, updateConfig } from "../core/config";
 import { KaskError } from "../core/errors";
@@ -16,12 +16,12 @@ import {
   promptVaultTargetPick,
   truncateHint,
 } from "./interactive";
+import { homePath } from "./output";
 
 export const agentsCommand = defineCommand(
   "agents",
   {
-    description:
-      "Inspect detected coding agents and pin or disable non-universal adapters in config.json",
+    description: "Inspect detected coding agents and pin or disable adapter links in config.json",
     examples: [
       "kask agents",
       "kask agents --all",
@@ -39,7 +39,7 @@ export const agentsCommand = defineCommand(
         pin: {
           type: "string",
           multiple: true,
-          description: "Pin non-universal agent ID(s) to always receive adapter links",
+          description: "Pin project or global-only adapter ID(s) to always receive adapter links",
         },
         unpin: {
           type: "string",
@@ -88,7 +88,20 @@ export const agentsCommand = defineCommand(
 
           const currentInspected = await inspectAgents(config);
 
-          const adapters = currentInspected.filter((a) => !a.capability.universal);
+          const adapters = [
+            ...currentInspected.filter((a) => !a.capability.universal),
+            ...currentInspected.filter(
+              (a) => a.capability.universal && a.capability.globalAdapter === true,
+            ),
+          ];
+
+          const adapterPathHint = (cap: (typeof adapters)[number]["capability"]) => {
+            if (!cap.universal) return cap.projectDir;
+
+            const resolvedGlobal = resolveAgentGlobalSkillsDir(cap);
+
+            return `global: ${resolvedGlobal ? homePath(resolvedGlobal) : `~/${cap.globalDir}`}`;
+          };
 
           const nextMode = await select({
             message: "Adapter linking mode",
@@ -96,7 +109,7 @@ export const agentsCommand = defineCommand(
               {
                 label: "auto",
                 value: "auto" as const,
-                hint: "link detected non-universal adapters automatically (recommended)",
+                hint: "link detected project and global-only adapters automatically (recommended)",
               },
               {
                 label: "pinned",
@@ -108,11 +121,11 @@ export const agentsCommand = defineCommand(
           });
 
           const nextPinned = await multiselect({
-            message: "Pin non-universal adapters (always receive adapter links)",
+            message: "Pin adapters (project and global-only; always receive adapter links)",
             choices: adapters.map((a) => ({
               label: a.capability.id,
               value: a.capability.id,
-              hint: `${a.capability.name} · ${a.capability.projectDir}${a.detected ? " (detected)" : ""}`,
+              hint: `${a.capability.name} · ${adapterPathHint(a.capability)}${a.detected ? " (detected)" : ""}`,
             })),
             default: config.agents.pinned.filter((id) =>
               adapters.some((a) => a.capability.id === id),
@@ -121,19 +134,25 @@ export const agentsCommand = defineCommand(
 
           const pinnedSet = new Set(nextPinned);
           const disableable = adapters.filter((a) => a.detected && !pinnedSet.has(a.capability.id));
+          const disableableIds = new Set(disableable.map((a) => a.capability.id));
 
           let nextDisabled = config.agents.disabled.filter((id) => !pinnedSet.has(id));
 
           if (nextMode === "auto" && disableable.length > 0) {
-            nextDisabled = await multiselect({
+            const pickedDisabled = await multiselect({
               message: "Disable detected adapters you want kask to ignore",
               choices: disableable.map((a) => ({
                 label: a.capability.id,
                 value: a.capability.id,
-                hint: `${a.capability.name} · ${a.capability.projectDir}`,
+                hint: `${a.capability.name} · ${adapterPathHint(a.capability)}`,
               })),
-              default: nextDisabled.filter((id) => disableable.some((a) => a.capability.id === id)),
+              default: nextDisabled.filter((id) => disableableIds.has(id)),
             });
+
+            nextDisabled = [
+              ...nextDisabled.filter((id) => !disableableIds.has(id)),
+              ...pickedDisabled,
+            ];
           }
 
           config = await updateConfig((curr) => ({
@@ -213,7 +232,11 @@ export const agentsCommand = defineCommand(
         } else {
           const rows = visible.map((a) => [
             a.capability.id,
-            a.capability.universal ? "universal" : "adapter",
+            a.capability.universal
+              ? a.capability.globalAdapter
+                ? "universal (global adapter)"
+                : "universal"
+              : "adapter",
             a.detected ? green("yes") : dim("no"),
             a.disabled
               ? "disabled"
@@ -223,7 +246,7 @@ export const agentsCommand = defineCommand(
                   ? green("active")
                   : dim("inactive"),
             a.capability.projectDir,
-            a.capability.promptPicker,
+            a.capability.promptTriggerPrefix ?? a.capability.promptPicker,
           ]);
 
           stdout(
@@ -247,7 +270,11 @@ export const agentsCommand = defineCommand(
             disabled: a.disabled,
             projectDir: a.capability.projectDir,
             globalDir: a.capability.globalDir,
+            ...(a.capability.globalAdapter ? { globalAdapter: true } : {}),
             promptPicker: a.capability.promptPicker,
+            ...(a.capability.promptTriggerPrefix
+              ? { promptTriggerPrefix: a.capability.promptTriggerPrefix }
+              : {}),
             supportsDisableModelInvocation: a.capability.supportsDisableModelInvocation,
             supportsOpenAiYaml: a.capability.supportsOpenAiYaml,
             discoveryBehavior: a.capability.discoveryBehavior,

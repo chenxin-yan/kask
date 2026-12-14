@@ -1,10 +1,10 @@
 ---
 title: Supported Agents
-description: Built-in capability metadata, machine detection, and adapter linking for 19 coding agents.
+description: Built-in capability metadata, machine detection, and adapter linking for 27 coding agents.
 icon: cpu
 ---
 
-`kask` recognizes **19 coding agents** out of the box—15 universal agents that read `.agents/skills/` directly, and 4 adapter-linked agents whose project folders are linked only when that tool is installed on your machine or pinned in config.
+`kask` recognizes **27 coding agents** out of the box—23 universal agents that read `.agents/skills/` directly, and 4 adapter-linked agents whose project folders are linked only when that tool is installed on your machine or pinned in config.
 
 ## Universal Agents
 
@@ -27,17 +27,27 @@ No extra project folders are created for these agents. Global (`-g`) installs la
 | <AgentLabel id="qwen-code" showId /> | `/` | — | — |
 | <AgentLabel id="junie" showId /> | none | — | — |
 | <AgentLabel id="augment" showId /> | `/` | — | — |
+| <AgentLabel id="pi" showId /> | `/skill:` | `disable-model-invocation` | — |
+| <AgentLabel id="oh-my-pi" showId /> | `/skill:` | `disable-model-invocation` | — |
+| <AgentLabel id="factory-droid" showId /> | `/` | `disable-model-invocation` | — |
+| <AgentLabel id="devin" showId /> | `/` | — | — |
+| <AgentLabel id="grok-build" showId /> | `/` | `disable-model-invocation` | — |
+| <AgentLabel id="kimi" showId /> | `/skill:` | `disable-model-invocation` | — |
+| <AgentLabel id="kilo" showId /> | `/` | — | — |
+| <AgentLabel id="hermes" showId /> | `/` | — | — |
 
 <Callout type="info">
-  **Antigravity global installs**: Antigravity reads project `.agents/skills/` directly, but reads
-  global skills only from `~/.gemini/config/skills/` (not `~/.agents/skills/`). When Antigravity is
-  detected or pinned, `kask` links global (`-g`) skills and `kask setup --skills` into
-  `~/.gemini/config/skills/`.
+  **Antigravity & Hermes global installs**: Both read project `.agents/skills/` directly, but read
+  global skills from their own directories (`~/.gemini/config/skills/` for Antigravity,
+  `~/.hermes/skills/` or `$HERMES_HOME/skills/` for Hermes). When detected or pinned (honoring
+  `agents.mode`, `--pin`, and `--disable`), `kask` links global (`-g`) skills and
+  `kask setup --skills` into those directories as well.
 </Callout>
 
 <Callout type="info">
-  **`$XDG_CONFIG_HOME` overrides**: Detection and global config paths for OpenCode, Amp, and Goose
-  respect `$XDG_CONFIG_HOME` when set (defaulting to `~/.config`).
+  **Environment overrides**: Detection and global config paths respect `$XDG_CONFIG_HOME` (OpenCode,
+  Amp, Goose, Devin, Kilo), `$PI_CODING_AGENT_DIR` (Pi, Oh My Pi), `$GROK_HOME`, `$KIMI_CODE_HOME`,
+  `$KILO_CONFIG_DIR`, and `$HERMES_HOME` when set.
 </Callout>
 
 ## Adapter-Linked Agents

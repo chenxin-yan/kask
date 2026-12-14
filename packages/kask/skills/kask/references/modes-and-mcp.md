@@ -21,7 +21,7 @@ Notes:
 
 ## Agent Adapters & Capability Boundaries
 
-Universal agents (15 total: `codex`, `opencode`, `gemini-cli`, `cursor`, `github-copilot`, `antigravity`, `amp`, `windsurf`, `kiro-cli`, `zed`, `goose`, `openhands`, `qwen-code`, `junie`, `augment`) read `.agents/skills/` directly — kask creates **zero** extra project folders for them.
+Universal agents (23 total: `codex`, `opencode`, `gemini-cli`, `cursor`, `github-copilot`, `antigravity`, `amp`, `windsurf`, `kiro-cli`, `zed`, `goose`, `openhands`, `qwen-code`, `junie`, `augment`, `pi`, `oh-my-pi`, `factory-droid`, `devin`, `grok-build`, `kimi`, `kilo`, `hermes`) read `.agents/skills/` directly — kask creates **zero** extra project folders for them.
 
 Non-universal adapters are symlinked (`<adapter>/skills/<name>` -> `../../.agents/skills/<name>`) only when detected on this machine or pinned in `~/.kask/config.json`:
 
@@ -32,12 +32,12 @@ Non-universal adapters are symlinked (`<adapter>/skills/<name>` -> `../../.agent
 | `trae` | `.trae/skills` | `~/.trae/skills` | — |
 | `continue` | `.continue/skills` | `~/.continue/skills` | — |
 
-Global exception: `antigravity` reads `.agents/skills/` in projects, and receives a global symlink under `~/.gemini/config/skills` when `-g` is used.
+Global exceptions: `antigravity` (global `~/.gemini/config/skills`) and `hermes` (global `~/.hermes/skills` or `$HERMES_HOME/skills`) read `.agents/skills/` in projects, and receive global symlinks on `-g` and `kask setup --skills` when detected or pinned (honoring `agents.mode`, `--pin`, and `--disable`).
 
 Override adapter detection when needed:
 
 ```sh
-kask agents --all                              # inspect all 19 supported agents
+kask agents --all                              # inspect all 27 supported agents
 kask agents --pin claude-code --mode pinned    # link only pinned adapters
 kask agents --disable cline                    # suppress an auto-detected adapter
 ```

@@ -85,11 +85,21 @@ kask add vercel-labs/agent-skills --all                     # upgrades selection
 
 Use `kask outdated` for a fast `git ls-remote` check without downloading trees, then `kask update --diff` to advance the vault catalog. Active projects stay pinned until you run `kask upgrade`.
 
-## Trust Policy & Scripts Detection
+## Trust Policy, No-Checkout Fetching & Scripts Detection
+
+Git fetches run into an isolated bare temporary repository with repo-local Git environment variables stripped and hooks (`core.hooksPath`), template hooks, and the `ext::` protocol disabled—`kask` streams raw tree blobs directly via `git --literal-pathspecs ls-tree -r -z` and `git cat-file --batch` without ever running `git checkout` or applying working-tree smudge, LFS, or `core.autocrlf` filters (so Git LFS files are stored as their raw pointer text).
 
 `config.json` includes a `trust` policy (`open`, `warn`, or `strict`) scoped by `hosts`, `orgs`, and `repos`. An entry without a port (`git.example.com`) matches that host on any port; an entry with a port (`git.example.com:8443`) matches only that port. `kask` also inspects fetched trees for `scripts/` files and surfaces warnings during `add` and `update`. Pass `--allow-untrusted` to override strict mode for a single source.
 
-## Restoring & Garbage Collection
+## Periodic Checks, Restoring & Garbage Collection
+
+Run a single scheduled check/update pass (for `cron`, `launchd`, or `systemd`) or pass `--interval` for a periodic foreground watcher (vault-only; pinned projects stay untouched):
+
+```sh
+kask vault auto
+kask vault auto --apply
+kask vault auto --apply --interval 6h
+```
 
 Restore a vault on a new machine from an existing `vault-lock.json`:
 

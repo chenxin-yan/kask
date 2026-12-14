@@ -470,7 +470,9 @@ export async function useTargets(
 
     const detectedAgents = await inspectAgents(config, env);
 
-    const agentNotes = activated.map((a) => buildAgentNotes(a.publicName, a.mode, detectedAgents));
+    const agentNotes = activated.map((a) =>
+      buildAgentNotes(a.publicName, a.mode, detectedAgents, { config, globalScope }),
+    );
 
     return {
       scopeRoot,

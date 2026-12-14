@@ -1,7 +1,11 @@
 import { lstat, readdir, readlink, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { needsAdapterLink } from "../agents/capabilities";
-import { buildAgentNotes, inspectAgents } from "../agents/detect";
+import {
+  buildAgentNotes,
+  filterActiveAdapters,
+  inspectAgents,
+  isAgentEffectiveInScope,
+} from "../agents/detect";
 import { readConfig } from "../core/config";
 import { getProjectSkillsDir, getScopeRoot } from "../core/paths";
 import { readVaultLock } from "../vault/catalog";
@@ -55,15 +59,16 @@ export async function getProjectStatus(options?: {
 
   const detectedAgents = await inspectAgents(config, env);
 
-  const adapters = detectedAgents
-    .filter((a) => a.active && needsAdapterLink(a.capability, globalScope))
-    .map((a) => a.capability.id);
+  const adapters = filterActiveAdapters(detectedAgents, config, globalScope).map((cap) => cap.id);
 
   const entries: ProjectStatusEntry[] = [];
 
   if (lock) {
     for (const entry of lock.entries) {
-      const notes = buildAgentNotes(entry.publicName, entry.mode, detectedAgents);
+      const notes = buildAgentNotes(entry.publicName, entry.mode, detectedAgents, {
+        config,
+        globalScope,
+      });
 
       if (entry.kind === "skill") {
         const [repoKey, skillName] = entry.id.split("#");
@@ -181,14 +186,15 @@ export async function getProjectStatus(options?: {
     external,
     adapters,
     detectedAgents: detectedAgents
-      .filter((a) => a.detected || a.active)
-      .map((a) => ({
-        id: a.capability.id,
-        name: a.capability.name,
-        universal: a.capability.universal,
-        active: a.active,
-        promptPicker: a.capability.promptPicker,
-        discoveryBehavior: a.capability.discoveryBehavior,
+      .map((a) => ({ entry: a, active: isAgentEffectiveInScope(a, config, globalScope) }))
+      .filter(({ entry, active }) => entry.detected || active)
+      .map(({ entry, active }) => ({
+        id: entry.capability.id,
+        name: entry.capability.name,
+        universal: entry.capability.universal,
+        active,
+        promptPicker: entry.capability.promptPicker,
+        discoveryBehavior: entry.capability.discoveryBehavior,
       })),
   };
 }

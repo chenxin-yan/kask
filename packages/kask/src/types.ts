@@ -57,6 +57,7 @@ export interface AgentCapability {
   globalEnvSubdir?: string;
   configDirEnvVar?: string;
   promptPicker: PromptPickerType;
+  promptTriggerPrefix?: string;
   supportsDisableModelInvocation: boolean;
   supportsOpenAiYaml: boolean;
   supportsUserInvocable: boolean;
@@ -83,6 +84,11 @@ export interface RuntimeEnv {
   PATH?: string;
   XDG_CONFIG_HOME?: string;
   CLAUDE_CONFIG_DIR?: string;
+  PI_CODING_AGENT_DIR?: string;
+  GROK_HOME?: string;
+  KIMI_CODE_HOME?: string;
+  KILO_CONFIG_DIR?: string;
+  HERMES_HOME?: string;
   GITHUB_TOKEN?: string;
   GH_TOKEN?: string;
   KASK_BYPASS?: string;

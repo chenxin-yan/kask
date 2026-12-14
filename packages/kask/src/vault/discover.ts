@@ -2,11 +2,12 @@ import { lstat, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import type { ParsedSource } from "../core/addressing";
-import { KaskError } from "../core/errors";
+import { KaskError, throwIfAborted } from "../core/errors";
 import { getTreeDir, toPosixPath } from "../core/paths";
 import { extractSkillTags, validateSkillDirectory } from "../core/spec";
 import { putTree, verifyTree } from "../core/store";
-import { cloneGitRepoToTemp } from "./git";
+import { fetchGitRepoToTemp } from "./git/index";
+import { isSkippedDiscoverySegment, MAX_DISCOVERY_DEPTH } from "./git/tree";
 import { assertWellKnownArtifactTrusted, isGitRepositoryPath, isTrustAllowlisted } from "./pinned";
 import { parseWellKnownLocator } from "./site-pins";
 import {
@@ -90,8 +91,6 @@ function toDiscoveredSkill(
   } satisfies DiscoveredSkill;
 }
 
-const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".crust", "dist", "target", "__pycache__"]);
-
 async function discoverSkillsInDirectory(rootDir: string) {
   const skills: DiscoveredSkill[] = [];
   const invalid: Array<{ path: string; errors: string[]; name?: string }> = [];
@@ -99,7 +98,7 @@ async function discoverSkillsInDirectory(rootDir: string) {
   const seenPaths = new Map<string, string>();
 
   async function scan(dir: string, depth: number) {
-    if (depth > 5) return;
+    if (depth > MAX_DISCOVERY_DEPTH) return;
 
     const skillMd = join(dir, "SKILL.md");
 
@@ -145,9 +144,7 @@ async function discoverSkillsInDirectory(rootDir: string) {
     }
 
     for (const entry of entries) {
-      if (SKIP_SCAN_DIRS.has(entry) || entry.startsWith(".kask")) continue;
-
-      if (entry === "references" || entry === "scripts" || entry === "assets") continue;
+      if (isSkippedDiscoverySegment(entry)) continue;
 
       const full = join(dir, entry);
 
@@ -235,6 +232,7 @@ interface FetchSourceOptions {
   skipFailedSkills?: boolean;
   exclude?: string[];
   preloadedIndex?: WellKnownIndex;
+  signal?: AbortSignal | undefined;
 }
 
 async function loadWellKnownSkill(
@@ -243,6 +241,7 @@ async function loadWellKnownSkill(
   cachedByDigest: Map<string, VaultSkillRecord>,
   env: RuntimeEnv,
   assertUrl: AssertUrl,
+  signal?: AbortSignal,
 ) {
   const cached = entry.digest ? cachedByDigest.get(entry.digest) : undefined;
 
@@ -253,7 +252,7 @@ async function loadWellKnownSkill(
 
   const version = reuse
     ? cached.commitSha
-    : await materializeWellKnownSkill(entry, absDir, assertUrl);
+    : await materializeWellKnownSkill(entry, absDir, assertUrl, signal);
 
   const validation = await validateSkillDirectory(absDir, { checkDirNameMatch: false });
 
@@ -283,7 +282,8 @@ async function fetchWellKnownSource(
 
   const assertUrl = (url: string) => assertWellKnownArtifactTrusted(options.config, locator, url);
 
-  const index = options.preloadedIndex ?? (await loadWellKnownIndex(locator, assertUrl));
+  const index =
+    options.preloadedIndex ?? (await loadWellKnownIndex(locator, assertUrl, options.signal));
 
   const excluded = new Set(options.exclude ?? []);
 
@@ -302,11 +302,15 @@ async function fetchWellKnownSource(
     const invalid: Array<{ path: string; errors: string[]; name: string }> = [];
 
     for (const entry of wanted) {
+      throwIfAborted(options.signal);
+
       const loaded = await Promise.resolve()
         .then(() => assertUrl(entry.url))
-        .then(() => loadWellKnownSkill(entry, workDir, cachedByDigest, env, assertUrl))
+        .then(() =>
+          loadWellKnownSkill(entry, workDir, cachedByDigest, env, assertUrl, options.signal),
+        )
         .catch((err: unknown) => {
-          if (!options.skipFailedSkills) throw err;
+          if (options.signal?.aborted || !options.skipFailedSkills) throw err;
 
           return { errors: [err instanceof Error ? err.message : String(err)], skill: undefined };
         });
@@ -341,6 +345,52 @@ async function fetchWellKnownSource(
   }
 }
 
+async function fetchAndDiscoverGitRepo(
+  meta: {
+    repoKey: string;
+    locator: string;
+    host: string;
+    owner: string;
+    repo: string;
+    ref?: string | undefined;
+  },
+  options: FetchSourceOptions,
+  env: RuntimeEnv,
+) {
+  const fetched = await fetchGitRepoToTemp(
+    meta.locator,
+    meta.ref,
+    options.sparsePaths,
+    env,
+    options.signal,
+  );
+
+  try {
+    throwIfAborted(options.signal);
+
+    const { skills, invalid, warnings } = await discoverSkillsInDirectory(fetched.dir);
+
+    const detectedRouter = detectUpstreamRouterSkill(skills, meta.owner);
+
+    return {
+      ...meta,
+      sourceType: "git",
+      ref: fetched.resolvedRef,
+      commitSha: fetched.commitSha,
+      skills,
+      availableSkills: skills.map((s) => s.name),
+      invalidSkills: invalid,
+      discoveryWarnings: warnings,
+      detectedRouter,
+      cleanup: fetched.cleanup,
+    } satisfies FetchedRepoResult;
+  } catch (err) {
+    await fetched.cleanup();
+
+    throw err;
+  }
+}
+
 export async function fetchSource(parsed: FetchableSource, options: FetchSourceOptions = {}) {
   const env = options.env ?? process.env;
 
@@ -365,28 +415,7 @@ export async function fetchSource(parsed: FetchableSource, options: FetchSourceO
     if (await isGitRepositoryPath(absPath)) {
       const refOpt = parsed.ref && parsed.ref !== "local" ? parsed.ref : undefined;
 
-      const cloned = await cloneGitRepoToTemp(absPath, refOpt, options.sparsePaths, env);
-
-      const { skills, invalid, warnings } = await discoverSkillsInDirectory(cloned.dir);
-
-      const detectedRouter = detectUpstreamRouterSkill(skills, parsed.owner);
-
-      return {
-        repoKey: parsed.repoKey,
-        sourceType: "git",
-        locator: absPath,
-        host: parsed.host,
-        owner: parsed.owner,
-        repo: parsed.repo,
-        ref: cloned.resolvedRef,
-        commitSha: cloned.commitSha,
-        skills,
-        availableSkills: skills.map((s) => s.name),
-        invalidSkills: invalid,
-        discoveryWarnings: warnings,
-        detectedRouter,
-        cleanup: cloned.cleanup,
-      } satisfies FetchedRepoResult;
+      return fetchAndDiscoverGitRepo({ ...parsed, locator: absPath, ref: refOpt }, options, env);
     }
 
     const { skills, invalid, warnings } = await discoverSkillsInDirectory(absPath);
@@ -411,28 +440,7 @@ export async function fetchSource(parsed: FetchableSource, options: FetchSourceO
     } satisfies FetchedRepoResult;
   }
 
-  const cloned = await cloneGitRepoToTemp(parsed.locator, parsed.ref, options.sparsePaths, env);
-
-  const { skills, invalid, warnings } = await discoverSkillsInDirectory(cloned.dir);
-
-  const detectedRouter = detectUpstreamRouterSkill(skills, parsed.owner);
-
-  return {
-    repoKey: parsed.repoKey,
-    sourceType: "git",
-    locator: parsed.locator,
-    host: parsed.host,
-    owner: parsed.owner,
-    repo: parsed.repo,
-    ref: cloned.resolvedRef,
-    commitSha: cloned.commitSha,
-    skills,
-    availableSkills: skills.map((s) => s.name),
-    invalidSkills: invalid,
-    discoveryWarnings: warnings,
-    detectedRouter,
-    cleanup: cloned.cleanup,
-  } satisfies FetchedRepoResult;
+  return fetchAndDiscoverGitRepo(parsed, options, env);
 }
 
 export async function storeDiscoveredSkills(
@@ -440,11 +448,14 @@ export async function storeDiscoveredSkills(
   commitSha: string,
   env: RuntimeEnv = process.env,
   existingSkills?: Record<string, VaultSkillRecord>,
+  signal?: AbortSignal,
 ) {
   const now = new Date().toISOString();
   const stored: Record<string, VaultSkillRecord> = {};
 
   for (const skill of discovered) {
+    throwIfAborted(signal);
+
     const { digest } = await putTree(skill.absDir, env);
 
     const prev = existingSkills?.[skill.name];

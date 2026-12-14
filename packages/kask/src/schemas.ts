@@ -129,6 +129,7 @@ const VaultRepoRecordSchema = z.object({
   owner: SafeOwnerPathSchema,
   repo: SafeSingleSegmentSchema,
   ref: z.string(),
+  commitSha: z.string().exactOptional(),
   selection: z.union([z.literal("all"), z.array(z.string())]),
   excludedSkills: z.array(SpecSkillNameSchema).exactOptional(),
   detectedRouter: z.string().nullable().exactOptional(),

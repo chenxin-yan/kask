@@ -14,6 +14,14 @@ export type AgentId =
   | "qwen-code"
   | "junie"
   | "augment"
+  | "pi"
+  | "oh-my-pi"
+  | "factory-droid"
+  | "devin"
+  | "grok-build"
+  | "kimi"
+  | "kilo"
+  | "hermes"
   | "claude-code"
   | "cline"
   | "trae"
@@ -50,6 +58,26 @@ export const SUPPORTED_AGENTS: readonly AgentMeta[] = [
   { id: "qwen-code", name: "Qwen Code", kind: "universal", monochrome: false },
   { id: "junie", name: "Junie", kind: "universal", monochrome: false },
   { id: "augment", name: "Augment", kind: "universal", monochrome: true },
+  { id: "pi", name: "Pi Coding Agent", shortName: "Pi", kind: "universal", monochrome: true },
+  { id: "oh-my-pi", name: "Oh My Pi", kind: "universal", monochrome: true },
+  {
+    id: "factory-droid",
+    name: "Factory Droid CLI",
+    shortName: "Droid",
+    kind: "universal",
+    monochrome: true,
+  },
+  { id: "devin", name: "Devin CLI", shortName: "Devin", kind: "universal", monochrome: true },
+  {
+    id: "grok-build",
+    name: "Grok Build CLI",
+    shortName: "Grok",
+    kind: "universal",
+    monochrome: true,
+  },
+  { id: "kimi", name: "Kimi Code CLI", shortName: "Kimi", kind: "universal", monochrome: true },
+  { id: "kilo", name: "Kilo Code CLI", shortName: "Kilo", kind: "universal", monochrome: true },
+  { id: "hermes", name: "Hermes Agent", shortName: "Hermes", kind: "universal", monochrome: true },
   {
     id: "claude-code",
     name: "Claude Code",

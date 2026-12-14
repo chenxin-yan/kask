@@ -1,18 +1,17 @@
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseAddress, resolveVaultRef } from "../core/addressing";
 import { readConfig } from "../core/config";
-import { computeTreeDigest, listSkillTreeFiles } from "../core/digest";
-import { KaskError } from "../core/errors";
+import { computeTreeDigest, computeTreeFileDiff } from "../core/digest";
+import { KaskError, throwIfAborted } from "../core/errors";
 import { getTreeDir } from "../core/paths";
 import { hasTree, verifyTree } from "../core/store";
 import { resolveGitOrWellKnownKey, WELL_KNOWN_REPO } from "../core/well-known-address";
 import { readVaultLock, rebuildVaultCatalog, withVaultLock, writeVaultLock } from "./catalog";
 import { evaluateTrust, fetchSource, storeDiscoveredSkills } from "./discover";
-import { checkUpstreamHead, fetchPinnedSkillToStore } from "./git";
+import { checkUpstreamHead, fetchPinnedSkillToStore } from "./git/index";
 import type { RuntimeEnv, VaultRepoRecord, VaultSkillRecord } from "../types";
 
-interface CheckRepoResult {
+export interface CheckRepoResult {
   repoKey: string;
   ref: string;
   status: "up-to-date" | "update-available" | "local" | "error";
@@ -75,35 +74,58 @@ function filterRepoKeys(repos: Record<string, VaultRepoRecord>, filter?: string)
   return matched;
 }
 
-export async function checkVaultUpdates(repoFilter?: string, env: RuntimeEnv = process.env) {
+export async function checkVaultUpdates(
+  repoFilter?: string,
+  env: RuntimeEnv = process.env,
+  options?: { signal?: AbortSignal | undefined },
+) {
   const vault = await readVaultLock(env);
 
   const repoKeys = filterRepoKeys(vault.repos, repoFilter);
   const results: CheckRepoResult[] = [];
 
   for (const repoKey of repoKeys) {
+    throwIfAborted(options?.signal);
+
     const repoRec = vault.repos[repoKey];
 
     if (!repoRec) continue;
 
-    const check = await checkUpstreamHead(repoRec, env);
+    const skillShas = Object.values(repoRec.skills).map((s) => s.commitSha);
 
-    const currentShas = [...new Set(Object.values(repoRec.skills).map((s) => s.commitSha))].sort();
+    const currentShas = [
+      ...new Set(skillShas.length > 0 ? skillShas : repoRec.commitSha ? [repoRec.commitSha] : []),
+    ].sort();
 
-    results.push({
-      repoKey,
-      ref: repoRec.ref,
-      status: check.status,
-      currentShas,
-      latestSha: check.latestSha,
-      ...("error" in check && check.error ? { error: check.error } : {}),
-    });
+    try {
+      const check = await checkUpstreamHead(repoRec, env, { signal: options?.signal });
+
+      results.push({
+        repoKey,
+        ref: repoRec.ref,
+        status: check.status,
+        currentShas,
+        latestSha: check.latestSha,
+        ...("error" in check && check.error ? { error: check.error } : {}),
+      });
+    } catch (err) {
+      if (options?.signal?.aborted) throw err;
+
+      results.push({
+        repoKey,
+        ref: repoRec.ref,
+        status: "error",
+        currentShas,
+        latestSha: null,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   return results;
 }
 
-interface VaultSkillUpdateDiff {
+export interface VaultSkillUpdateDiff {
   repoKey: string;
   skillName: string;
   change: "added" | "updated" | "removed" | "unchanged";
@@ -119,39 +141,14 @@ interface VaultSkillUpdateDiff {
   };
 }
 
-async function computeFileDiffBetweenDirs(oldDir: string, newDir: string) {
-  const oldFiles = await listSkillTreeFiles(oldDir);
-
-  const newFiles = await listSkillTreeFiles(newDir);
-
-  const oldSet = new Set(oldFiles.map((f) => f.path));
-  const newSet = new Set(newFiles.map((f) => f.path));
-
-  const added = [...newSet].filter((p) => !oldSet.has(p)).sort();
-  const removed = [...oldSet].filter((p) => !newSet.has(p)).sort();
-  const modified: string[] = [];
-
-  for (const p of [...oldSet].filter((x) => newSet.has(x)).sort()) {
-    try {
-      const a = await readFile(join(oldDir, p));
-
-      const b = await readFile(join(newDir, p));
-
-      if (!a.equals(b)) modified.push(p);
-    } catch {
-      modified.push(p);
-    }
-  }
-
-  return { added, removed, modified };
-}
-
 export async function updateVault(
   repoFilter?: string,
   options?: {
     diff?: boolean | undefined;
     dryRun?: boolean | undefined;
     allowUntrusted?: boolean | undefined;
+    exactRepoKey?: boolean | undefined;
+    signal?: AbortSignal | undefined;
     env?: RuntimeEnv | undefined;
   },
 ) {
@@ -166,9 +163,24 @@ export async function updateVault(
   return withVaultLock(async () => {
     const vault = await readVaultLock(env);
 
-    const repoKeys = filterRepoKeys(vault.repos, repoFilter);
+    let repoKeys: string[];
+
+    if (options?.exactRepoKey && repoFilter !== undefined) {
+      if (!vault.repos[repoFilter]) {
+        throw new KaskError(
+          "NOT_FOUND",
+          `Repository "${repoFilter}" not found in the local vault.`,
+        );
+      }
+
+      repoKeys = [repoFilter];
+    } else {
+      repoKeys = filterRepoKeys(vault.repos, repoFilter);
+    }
 
     for (const repoKey of repoKeys) {
+      throwIfAborted(options?.signal);
+
       const repoRec = vault.repos[repoKey];
 
       if (!repoRec) continue;
@@ -180,17 +192,14 @@ export async function updateVault(
             ? "local"
             : "git";
 
-      const trust = evaluateTrust(
-        {
-          kind: sourceKind,
-          host: repoRec.host,
-          owner: repoRec.owner,
-          repo: repoRec.repo,
-          repoKey,
-          locator: repoRec.source,
-        },
-        config,
-      );
+      const baseSource = {
+        repoKey,
+        host: repoRec.host,
+        owner: repoRec.owner,
+        locator: repoRec.source,
+      };
+
+      const trust = evaluateTrust({ ...baseSource, kind: sourceKind, repo: repoRec.repo }, config);
 
       if (trust.action === "deny" && !options?.allowUntrusted) {
         throw new KaskError("TRUST_DENIED", trust.reason ?? `Untrusted repo "${repoKey}".`);
@@ -202,38 +211,23 @@ export async function updateVault(
 
       const parsedSource =
         sourceKind === "well-known"
-          ? ({
-              kind: "well-known",
-              repoKey,
-              host: repoRec.host,
-              owner: repoRec.owner,
-              repo: WELL_KNOWN_REPO,
-              locator: repoRec.source,
-            } as const)
+          ? ({ ...baseSource, kind: "well-known", repo: WELL_KNOWN_REPO } as const)
           : sourceKind === "local"
             ? ({
+                ...baseSource,
                 kind: "local",
                 localPath: repoRec.source,
-                repoKey,
                 owner: "_local",
                 repo: repoRec.repo,
                 host: "local",
-                locator: repoRec.source,
                 ref: repoRec.ref,
               } as const)
-            : ({
-                kind: "git",
-                repoKey,
-                host: repoRec.host,
-                owner: repoRec.owner,
-                repo: repoRec.repo,
-                locator: repoRec.source,
-                ref: repoRec.ref,
-              } as const);
+            : ({ ...baseSource, kind: "git", repo: repoRec.repo, ref: repoRec.ref } as const);
 
       const fetched = await fetchSource(parsedSource, {
         env,
         ...(options?.allowUntrusted ? {} : { config }),
+        ...(options?.signal ? { signal: options.signal } : {}),
         known: repoRec.skills,
         ...(repoRec.selection === "all"
           ? { exclude: repoRec.excludedSkills ?? [] }
@@ -252,12 +246,16 @@ export async function updateVault(
         const discoveredByName = new Map(selectedDiscovered.map((s) => [s.name, s]));
         let nextSkills: Record<string, VaultSkillRecord>;
 
+        throwIfAborted(options?.signal);
+
         if (dryRun) {
           const now = new Date().toISOString();
 
           nextSkills = {};
 
           for (const skill of selectedDiscovered) {
+            throwIfAborted(options?.signal);
+
             const digest = await computeTreeDigest(skill.absDir);
 
             const prev = repoRec.skills[skill.name];
@@ -281,6 +279,7 @@ export async function updateVault(
             fetched.commitSha,
             env,
             repoRec.skills,
+            options?.signal,
           );
         }
 
@@ -312,15 +311,14 @@ export async function updateVault(
             let fileDiff: { added: string[]; removed: string[]; modified: string[] } | undefined;
 
             if (options?.diff && (await hasTree(prev.treeDigest, env))) {
+              throwIfAborted(options?.signal);
+
               const newDir = dryRun
                 ? discoveredByName.get(name)?.absDir
                 : getTreeDir(next.treeDigest, env);
 
               if (newDir) {
-                fileDiff = await computeFileDiffBetweenDirs(
-                  getTreeDir(prev.treeDigest, env),
-                  newDir,
-                );
+                fileDiff = await computeTreeFileDiff(getTreeDir(prev.treeDigest, env), newDir);
               }
             }
 
@@ -339,25 +337,24 @@ export async function updateVault(
         }
 
         for (const name of [...prevNames].sort()) {
-          if (!nextNames.has(name)) {
-            const prev = repoRec.skills[name];
+          const prev = !nextNames.has(name) ? repoRec.skills[name] : undefined;
 
-            if (!prev) continue;
+          if (!prev) continue;
 
-            updates.push({
-              repoKey,
-              skillName: name,
-              change: "removed",
-              fromDigest: prev.treeDigest,
-              fromCommit: prev.commitSha,
-            });
-          }
+          updates.push({
+            repoKey,
+            skillName: name,
+            change: "removed",
+            fromDigest: prev.treeDigest,
+            fromCommit: prev.commitSha,
+          });
         }
 
         if (!dryRun) {
           vault.repos[repoKey] = {
             ...repoRec,
             ref: fetched.ref,
+            commitSha: fetched.commitSha,
             ...(fetched.detectedRouter === undefined
               ? {}
               : { detectedRouter: fetched.detectedRouter }),
@@ -369,6 +366,8 @@ export async function updateVault(
         await fetched.cleanup();
       }
     }
+
+    throwIfAborted(options?.signal);
 
     if (!dryRun) {
       await writeVaultLock(vault, env);
@@ -450,14 +449,13 @@ export async function restoreVault(env: RuntimeEnv = process.env) {
       for (const skill of Object.values(repoRec.skills)) {
         const id = `${repoKey}#${skill.name}`;
 
-        if (await hasTree(skill.treeDigest, env)) {
-          const v = await verifyTree(skill.treeDigest, env);
+        if (
+          (await hasTree(skill.treeDigest, env)) &&
+          (await verifyTree(skill.treeDigest, env)).ok
+        ) {
+          alreadyPresent.push(id);
 
-          if (v.ok) {
-            alreadyPresent.push(id);
-
-            continue;
-          }
+          continue;
         }
 
         await fetchPinnedSkillToStore(

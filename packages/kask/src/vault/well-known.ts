@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { computeTreeDigest } from "../core/digest";
-import { KaskError } from "../core/errors";
+import { KaskError, throwIfAborted } from "../core/errors";
 import { isValidSpecSkillName } from "../core/spec";
 import { extractSkillArchive, MAX_UNPACKED_BYTES, sniffArchiveFormat } from "./archive";
 
@@ -66,16 +66,28 @@ export function isHttpUrl(url: URL) {
   return url.protocol === "https:" || url.protocol === "http:";
 }
 
-export async function fetchBytes(url: string, maxBytes: number, assertUrl?: AssertUrl) {
-  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+export async function fetchBytes(
+  url: string,
+  maxBytes: number,
+  assertUrl?: AssertUrl,
+  callerSignal?: AbortSignal,
+) {
+  throwIfAborted(callerSignal);
+
+  const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const signal = callerSignal ? AbortSignal.any([timeoutSignal, callerSignal]) : timeoutSignal;
   let currentUrl = url;
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    throwIfAborted(callerSignal);
+
     let res: Response;
 
     try {
       res = await fetch(currentUrl, { redirect: "manual", signal });
     } catch (err) {
+      if (callerSignal?.aborted) throw callerSignal.reason ?? err;
+
       throw new KaskError("FETCH_FAILED", `Could not fetch "${currentUrl}": ${errorMessage(err)}`, {
         cause: err,
         details: { url: currentUrl },
@@ -130,7 +142,9 @@ export async function fetchBytes(url: string, maxBytes: number, assertUrl?: Asse
       });
     }
 
-    const bytes = res.body ? await readLimited(res.body, currentUrl, maxBytes) : new Uint8Array();
+    const bytes = res.body
+      ? await readLimited(res.body, currentUrl, maxBytes, callerSignal)
+      : new Uint8Array();
 
     return { bytes, url: res.url || currentUrl };
   }
@@ -140,7 +154,12 @@ export async function fetchBytes(url: string, maxBytes: number, assertUrl?: Asse
   });
 }
 
-async function readLimited(body: ReadableStream<Uint8Array>, url: string, maxBytes: number) {
+async function readLimited(
+  body: ReadableStream<Uint8Array>,
+  url: string,
+  maxBytes: number,
+  callerSignal?: AbortSignal,
+) {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -149,6 +168,12 @@ async function readLimited(body: ReadableStream<Uint8Array>, url: string, maxByt
     let next = await reader.read();
 
     while (!next.done) {
+      if (callerSignal?.aborted) {
+        await reader.cancel();
+
+        throw callerSignal.reason ?? new Error("Operation aborted.");
+      }
+
       total += next.value.byteLength;
 
       if (total > maxBytes) {
@@ -164,6 +189,8 @@ async function readLimited(body: ReadableStream<Uint8Array>, url: string, maxByt
       next = await reader.read();
     }
   } catch (err) {
+    if (callerSignal?.aborted) throw callerSignal.reason ?? err;
+
     if (err instanceof KaskError) throw err;
 
     throw new KaskError("FETCH_FAILED", `Could not read "${url}": ${errorMessage(err)}`, {
@@ -337,13 +364,19 @@ function isMissingIndex(err: unknown) {
   );
 }
 
-export async function loadWellKnownIndex(locator: string, assertUrl?: AssertUrl) {
+export async function loadWellKnownIndex(
+  locator: string,
+  assertUrl?: AssertUrl,
+  signal?: AbortSignal,
+) {
   const base = locator.replace(/\/+$/, "");
   const misses: string[] = [];
 
   for (const path of INDEX_PATHS) {
+    throwIfAborted(signal);
+
     try {
-      const fetched = await fetchBytes(`${base}${path}`, MAX_INDEX_BYTES, assertUrl);
+      const fetched = await fetchBytes(`${base}${path}`, MAX_INDEX_BYTES, assertUrl, signal);
 
       const index = parseIndex(fetched.bytes, fetched.url);
 
@@ -372,11 +405,14 @@ export async function materializeWellKnownSkill(
   entry: WellKnownEntry,
   destDir: string,
   assertUrl?: AssertUrl,
+  signal?: AbortSignal,
 ) {
+  throwIfAborted(signal);
+
   await mkdir(destDir, { recursive: true });
 
   if (entry.digest) {
-    const { bytes } = await fetchBytes(entry.url, MAX_ARTIFACT_BYTES, assertUrl);
+    const { bytes } = await fetchBytes(entry.url, MAX_ARTIFACT_BYTES, assertUrl, signal);
 
     const actual = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
@@ -402,6 +438,8 @@ export async function materializeWellKnownSkill(
   let total = 0;
 
   for (const file of entry.files ?? []) {
+    throwIfAborted(signal);
+
     const fileUrl = new URL(file.split("/").map(encodeURIComponent).join("/"), entry.url);
     const budget = Math.min(MAX_ARTIFACT_BYTES, MAX_UNPACKED_BYTES - total);
 
@@ -409,7 +447,7 @@ export async function materializeWellKnownSkill(
       throw new KaskError("SECURITY_VIOLATION", `Legacy skill file "${file}" leaves ${entry.url}.`);
     }
 
-    const { bytes } = await fetchBytes(fileUrl.href, budget, assertUrl);
+    const { bytes } = await fetchBytes(fileUrl.href, budget, assertUrl, signal);
 
     total += bytes.byteLength;
 

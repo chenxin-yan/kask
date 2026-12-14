@@ -1,13 +1,11 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { formatCanonicalSkillId } from "../core/addressing";
 import { readConfig } from "../core/config";
-import { listSkillTreeFiles } from "../core/digest";
+import { computeTreeFileDiff } from "../core/digest";
 import { KaskError } from "../core/errors";
 import { getProjectLockPath, getScopeRoot, getTreeDir } from "../core/paths";
 import { hasTree, verifyTree } from "../core/store";
 import { readVaultLock, registerKnownProjectUnlocked, withVaultLock } from "../vault/catalog";
-import { fetchPinnedSkillToStore } from "../vault/git";
+import { fetchPinnedSkillToStore } from "../vault/git/index";
 import { readProjectLock, withProjectLock } from "./io";
 import { reconcileProject } from "./reconcile";
 import type { ProjectLock, RuntimeEnv } from "../types";
@@ -29,33 +27,7 @@ export interface SyncChange {
 async function diffTreeFiles(oldDigest: string, newDigest: string, env: RuntimeEnv) {
   if (!(await hasTree(oldDigest, env)) || !(await hasTree(newDigest, env))) return undefined;
 
-  const oldDir = getTreeDir(oldDigest, env);
-  const newDir = getTreeDir(newDigest, env);
-
-  const oldFiles = await listSkillTreeFiles(oldDir);
-
-  const newFiles = await listSkillTreeFiles(newDir);
-
-  const oldSet = new Set(oldFiles.map((f) => f.path));
-  const newSet = new Set(newFiles.map((f) => f.path));
-
-  const added = [...newSet].filter((p) => !oldSet.has(p)).sort();
-  const removed = [...oldSet].filter((p) => !newSet.has(p)).sort();
-  const modified: string[] = [];
-
-  for (const p of [...oldSet].filter((x) => newSet.has(x)).sort()) {
-    try {
-      const a = await readFile(join(oldDir, p));
-
-      const b = await readFile(join(newDir, p));
-
-      if (!a.equals(b)) modified.push(p);
-    } catch {
-      modified.push(p);
-    }
-  }
-
-  return { added, removed, modified };
+  return computeTreeFileDiff(getTreeDir(oldDigest, env), getTreeDir(newDigest, env));
 }
 
 export async function syncProject(options?: {

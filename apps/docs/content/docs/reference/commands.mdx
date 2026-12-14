@@ -100,6 +100,17 @@ Remove a repository or individual skill from the local vault catalog. Opens a fu
 
 Re-hydrate vault store trees and symlinks on a clean machine from `~/.kask/vault-lock.json`.
 
+### `kask vault auto [repo]`
+
+Check or update remote vault snapshots once (the default, ideal for `cron`, `launchd`, `systemd` timers, CI, or scripts), or run continuously in the foreground when `--interval` is passed. Checks upstream commits first and fetches only repos with updates; pinned projects are never modified, and plain non-git local folders (`status: "local"`) are skipped (use `kask update` to refresh local directories). In single-pass mode, `--json` prints one JSON object on `stdout` and exits `1` on upstream/update errors; with `--interval`, `--json` streams NDJSON (`{"type":"event",...}` per pass and `{"type":"result",...}` on exit, terminating via `SIGINT`/`SIGTERM` — exit `130`/`143` in shells — after flushing the final summary).
+
+| Option | Description |
+| --- | --- |
+| `--apply` | Apply detected upstream updates to `~/.kask/` (without `--apply`, runs check-only) |
+| `--interval <duration>` | Loop continuously on this cadence (`60s`–`7d`, e.g. `30m`, `6h`, `24h`, or seconds; omit to run one pass and exit) |
+| `--diff` | Show file-level changes when `--apply` updates skills (requires `--apply`) |
+| `--allow-untrusted` | Bypass strict trust policy when `--apply` updates skills (requires `--apply`) |
+
 ### `kask gc`
 
 Prune unreferenced immutable trees and projections from `~/.kask/store/`. In an interactive terminal without `--dry-run`, previews unreferenced entries and asks for confirmation before deleting.
@@ -232,8 +243,8 @@ Inspect detected coding agents and manage adapter linking policy in `config.json
 | Option | Description |
 | --- | --- |
 | `--configure` | Interactively configure adapter mode, pinned adapters, and disabled adapters (requires a TTY; cannot be combined with `--json`) |
-| `--all` | Show all 19 supported agents, including undetected ones |
-| `--pin <id>...` / `--unpin <id>...` | Pin or unpin non-universal adapters |
+| `--all` | Show all 27 supported agents, including undetected ones |
+| `--pin <id>...` / `--unpin <id>...` | Pin or unpin project or global-only adapters |
 | `--disable <id>...` / `--enable <id>...` | Ignore or re-enable detected agents |
 | `--mode <auto\|pinned>` | Switch between automatic detection and pinned-only linking |
 

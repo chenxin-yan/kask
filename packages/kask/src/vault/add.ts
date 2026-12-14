@@ -411,6 +411,7 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
         owner: fetched.owner,
         repo: identity.repoName,
         ref: fetched.ref,
+        commitSha: fetched.commitSha,
         selection: nextSelection,
         ...(remainingExcluded.length > 0 ? { excludedSkills: remainingExcluded } : {}),
         detectedRouter,

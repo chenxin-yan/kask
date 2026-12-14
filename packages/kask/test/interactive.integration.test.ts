@@ -351,7 +351,7 @@ describe("Guided interactive modes, prompts, confirmation & nextSteps", () => {
 
     agentsRun.keys("down", "return");
 
-    await agentsRun.waitFor(/Pin non-universal adapters/);
+    await agentsRun.waitFor(/Pin adapters/);
 
     agentsRun.keys("space", "return");
 

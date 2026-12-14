@@ -1,10 +1,11 @@
 import { dirname, isAbsolute, relative, sep } from "node:path";
 import { spinner } from "@crustjs/progress";
-import { bold, cyan, dim, green, padEnd, stringWidth } from "@crustjs/style";
+import { bold, cyan, dim, green, padEnd, stringWidth, yellow } from "@crustjs/style";
 import { AGENT_CAPABILITIES } from "../agents/capabilities";
 import { getHomeDir } from "../core/paths";
 import { canGuide } from "./interactive";
 import type { useTargets } from "../project/use";
+import type { VaultSkillUpdateDiff } from "../vault/maintain";
 
 const NON_TTY_WIDTH = 120;
 const MIN_DETAIL_WIDTH = 24;
@@ -77,6 +78,50 @@ export function displayPath(path: string) {
 
 export function displayRepo(repoKey: string) {
   return repoKey.startsWith("github.com/") ? repoKey.slice("github.com/".length) : repoKey;
+}
+
+function shortDigest(digest: string) {
+  return digest.startsWith("sha256:") ? digest.slice(0, 19) : digest.slice(0, 12);
+}
+
+export function shortCommit(commit: string) {
+  return commit.replace(/^sha256:/, "").slice(0, 7);
+}
+
+export function printVaultUpdateDiff(
+  update: VaultSkillUpdateDiff,
+  writeLine: (line: string) => void,
+  options?: { prefix?: string; fullRepoKey?: boolean },
+) {
+  const prefix = options?.prefix ?? "";
+  const repoLabel = options?.fullRepoKey ? update.repoKey : displayRepo(update.repoKey);
+  const label = `${repoLabel}#${update.skillName}`;
+
+  if (update.change === "added") {
+    writeLine(
+      `${prefix}${green("+ added")} ${bold(label)} ${dim(shortDigest(update.toDigest ?? ""))}`,
+    );
+
+    return;
+  }
+
+  if (update.change === "removed") {
+    writeLine(`${prefix}${yellow("- removed")} ${bold(label)}`);
+
+    return;
+  }
+
+  writeLine(
+    `${prefix}${cyan("~ updated")} ${bold(label)} ${dim(shortDigest(update.fromDigest ?? ""))} -> ${dim(shortDigest(update.toDigest ?? ""))}`,
+  );
+
+  if (update.fileDiff) {
+    for (const f of update.fileDiff.added) writeLine(`    ${green("+")} ${f}`);
+
+    for (const f of update.fileDiff.modified) writeLine(`    ${cyan("~")} ${f}`);
+
+    for (const f of update.fileDiff.removed) writeLine(`    ${yellow("-")} ${f}`);
+  }
 }
 
 export function agentName(id: string) {

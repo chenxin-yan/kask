@@ -160,6 +160,15 @@ async function assertNoEscapingSymlinkAncestors(rootBase: string, targetDir: str
   }
 }
 
+export function isDestinationWithinAllowedRoots(
+  absPath: string,
+  allowedSkillRoots: ReadonlyArray<string>,
+) {
+  const parentDir = dirname(resolve(absPath));
+
+  return allowedSkillRoots.some((root) => resolve(root) === parentDir);
+}
+
 export async function assertDestinationWithinAllowedRoots(
   absPath: string,
   scopeRoot: string,
@@ -177,9 +186,7 @@ export async function assertDestinationWithinAllowedRoots(
     );
   }
 
-  const matchingRoot = allowedSkillRoots.find((root) => resolve(root) === parentDir);
-
-  if (!matchingRoot) {
+  if (!isDestinationWithinAllowedRoots(resolvedPath, allowedSkillRoots)) {
     throw new KaskError(
       "SECURITY_VIOLATION",
       `Destination "${absPath}" is outside allowed skill roots for scope "${scopeRoot}".`,

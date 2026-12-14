@@ -16,6 +16,7 @@ When running in a non-interactive shell or agent tool call, pass explicit positi
 | `update` | `kask update [repo] [--diff] [--dry-run] [--allow-untrusted]` | Refreshes vault snapshots only; never mutates projects. |
 | `remove` (`rm`) | `kask remove [ref] [-y\|--yes]` | Missing `<ref>` opens fuzzy `multifilter`; confirms removal on TTY unless `-y`. |
 | `vault restore` | `kask vault restore` | Re-hydrates missing/corrupt store trees and catalog links from `vault-lock.json`. |
+| `vault auto` | `kask vault auto [repo] [--apply] [--interval <duration>] [--diff] [--allow-untrusted]` | Single pass by default (one JSON object under `--json`; exits `1` on errors); loops with NDJSON streaming only when `--interval` is passed (vault-only; plain local folders are skipped). |
 | `gc` | `kask gc [--dry-run] [--project <dir>...] [-y\|--yes]` | Previews unreferenced trees/projections and confirms deletion on TTY unless `-y`. |
 
 ## Project Commands

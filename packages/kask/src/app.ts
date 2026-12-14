@@ -27,6 +27,7 @@ import {
 } from "./commands/maintain";
 import { createSelfUpdateCommand } from "./commands/self-update";
 import { hookRerouteCommand, setupCommand } from "./commands/setup";
+import { rawOutput } from "./commands/vault-auto";
 import pkg from "../package.json" with { type: "json" };
 
 const KASK_VERSION = pkg.version;
@@ -40,6 +41,7 @@ export function createApp() {
     .extend(version())
     .extend(didYouMean())
     .extend(json())
+    .extend(rawOutput())
     .extend(noColor())
     .extend(prompts())
     .extend(confirmation())

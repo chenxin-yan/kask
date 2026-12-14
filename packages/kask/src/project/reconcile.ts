@@ -21,6 +21,7 @@ import {
   checkDestinationOwnership,
   cleanupEmptyCreatedDirs,
   ensureDirTrackingCreated,
+  isDestinationWithinAllowedRoots,
   makeStateKey,
   readProjectState,
   resolveStateKeyPath,
@@ -268,8 +269,9 @@ export async function reconcileProject(options: {
     }
 
     const staleKeys: string[] = [];
+    const preservedManaged: Record<string, ManagedPathRecord> = {};
 
-    for (const key of Object.keys(currentState.managed)) {
+    for (const [key, prev] of Object.entries(currentState.managed)) {
       if (desired.has(key)) continue;
 
       const absPath = resolveStateKeyPath(scopeRoot, key);
@@ -277,6 +279,20 @@ export async function reconcileProject(options: {
       const staleCanonical = join(await resolveCanonicalPath(dirname(absPath)), basename(absPath));
 
       if (desiredCanonicalPaths.has(staleCanonical)) continue;
+
+      if (
+        globalScope &&
+        prev.adapter &&
+        !isDestinationWithinAllowedRoots(absPath, allowedSkillRoots)
+      ) {
+        preservedManaged[key] = prev;
+
+        warnings.push(
+          `Preserved global ${prev.adapter} entry "${key}" outside current allowed roots; switch back to that profile to reconcile or remove it.`,
+        );
+
+        continue;
+      }
 
       await assertDestinationWithinAllowedRoots(absPath, scopeRoot, allowedSkillRoots);
 
@@ -340,7 +356,7 @@ export async function reconcileProject(options: {
       }
     }
 
-    const nextManaged: Record<string, ManagedPathRecord> = {};
+    const nextManaged: Record<string, ManagedPathRecord> = { ...preservedManaged };
     const journalManaged: Record<string, ManagedPathRecord> = { ...currentState.managed };
     const installedPaths: string[] = [];
     const removedPaths: string[] = [];
@@ -354,9 +370,8 @@ export async function reconcileProject(options: {
         if (dest.adapter) {
           const newlyCreated = await ensureDirTrackingCreated(dirname(dest.absPath), scopeRoot);
 
-          if (newlyCreated.length > 0) {
+          if (newlyCreated.length > 0)
             createdDirs = [...new Set([...createdDirs, ...newlyCreated])];
-          }
         } else {
           await mkdir(dirname(dest.absPath), { recursive: true });
         }
@@ -383,9 +398,7 @@ export async function reconcileProject(options: {
 
             const currDigest = await computeTreeDigest(dest.absPath).catch(() => null);
 
-            if (currDigest && currDigest === expectedCopyDigest) {
-              alreadyCurrentDigest = currDigest;
-            }
+            if (currDigest && currDigest === expectedCopyDigest) alreadyCurrentDigest = currDigest;
           }
 
           const finalDigest =
@@ -425,11 +438,7 @@ export async function reconcileProject(options: {
         try {
           await rm(absPath, { recursive: true, force: false });
         } catch (err) {
-          const code = (err as NodeJS.ErrnoException)?.code;
-
-          if (code !== "ENOENT") {
-            throw err;
-          }
+          if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
         }
 
         mutatedAny = true;
@@ -457,30 +466,21 @@ export async function reconcileProject(options: {
       throw err;
     }
 
-    const nextState: ProjectState = {
-      version: 1,
-      managed: nextManaged,
-    };
+    const nextState: ProjectState = { version: 1, managed: nextManaged };
 
     await assertProjectMetadataWritable(scopeRoot, metadataPaths);
 
     await writeJsonAtomic(statePath, nextState);
 
-    if (writeLockfile) {
-      await writeJsonAtomic(lockPath, nextLock);
-    }
+    if (writeLockfile) await writeJsonAtomic(lockPath, nextLock);
 
-    if (!globalScope) {
-      await registerKnownProjectUnlocked(scopeRoot, env);
-    }
+    if (!globalScope) await registerKnownProjectUnlocked(scopeRoot, env);
 
     if (!globalScope && config.defaults.gitExclude) {
       const excludePaths: string[] = [".agents/.kask-state.json", ".agents/.kask.lock"];
 
       for (const [key, rec] of Object.entries(nextManaged)) {
-        if (rec.kind !== "copy" && !isAbsolute(key)) {
-          excludePaths.push(key);
-        }
+        if (rec.kind !== "copy" && !isAbsolute(key)) excludePaths.push(key);
       }
 
       await syncGitInfoExclude(scopeRoot, excludePaths);

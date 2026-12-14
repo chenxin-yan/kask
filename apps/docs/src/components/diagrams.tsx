@@ -260,7 +260,7 @@ export function ArchitectureDiagram() {
       </Node>
       <Connector />
       <Pair>
-        <Node title="15 universal agents">
+        <Node title="23 universal agents">
           <Detail>
             Read <Mono>.agents/skills/</Mono> directly. No extra folders.
           </Detail>

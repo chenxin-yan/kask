@@ -3,7 +3,13 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeSkillMd } from "../../test/sandbox.test-utils";
-import { computeTreeDigest, hasGitMetadata } from "./digest";
+import {
+  computeTreeDigest,
+  computeTreeFileDiff,
+  hasGitMetadata,
+  isDotGitSegment,
+  listSkillTreeFiles,
+} from "./digest";
 import { KaskError } from "./errors";
 
 const tempDirs: string[] = [];
@@ -110,5 +116,60 @@ describe("Deterministic raw-byte tree digest", () => {
 
     expect(backslashErr).toBeInstanceOf(KaskError);
     expect((backslashErr as KaskError).code).toBe("SECURITY_VIOLATION");
+  });
+
+  test("ignores case-variant dot-git directories and diffs executable bits and symlink identity accurately", async () => {
+    expect(isDotGitSegment(".GIT")).toBe(true);
+    expect(isDotGitSegment(".git.")).toBe(true);
+    expect(isDotGitSegment(".\ufeffgit")).toBe(true);
+    expect(isDotGitSegment("git~1")).toBe(true);
+    expect(isDotGitSegment("git-notes")).toBe(false);
+
+    const root = await makeTempDir();
+
+    const dirA = join(root, "v1");
+    const dirB = join(root, "v2");
+
+    await mkdir(join(dirA, ".GIT"), { recursive: true });
+
+    await mkdir(join(dirA, "scripts"), { recursive: true });
+
+    await mkdir(join(dirB, "scripts"), { recursive: true });
+
+    await writeFile(join(dirA, ".GIT", "config"), "ignored\n");
+
+    await writeFile(join(dirA, "SKILL.md"), makeSkillMd("demo", "Demo v1"));
+
+    await writeFile(join(dirA, "scripts", "run.sh"), "#!/bin/sh\necho ok\n");
+
+    await chmod(join(dirA, "scripts", "run.sh"), 0o644);
+
+    await symlink("SKILL.md", join(dirA, "same-link.md"));
+
+    await symlink("SKILL.md", join(dirA, "moved-link.md"));
+
+    await writeFile(join(dirB, "SKILL.md"), makeSkillMd("demo", "Demo v2"));
+
+    await writeFile(join(dirB, "scripts", "run.sh"), "#!/bin/sh\necho ok\n");
+
+    await chmod(join(dirB, "scripts", "run.sh"), 0o755);
+
+    await symlink("SKILL.md", join(dirB, "same-link.md"));
+
+    await symlink("scripts/run.sh", join(dirB, "moved-link.md"));
+
+    const filesA = await listSkillTreeFiles(dirA);
+
+    expect(filesA.some((f) => f.path.toLowerCase().includes(".git"))).toBe(false);
+
+    expect(await hasGitMetadata(dirA)).toBe(true);
+
+    expect(await hasGitMetadata(dirB)).toBe(false);
+
+    const diff = await computeTreeFileDiff(dirA, dirB);
+
+    expect(diff.added).toEqual([]);
+    expect(diff.removed).toEqual([]);
+    expect(diff.modified).toEqual(["SKILL.md", "moved-link.md", "scripts/run.sh"]);
   });
 });

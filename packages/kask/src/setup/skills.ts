@@ -2,13 +2,14 @@ import { lstat, mkdir, readdir, readlink, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPackagedSkills } from "@crustjs/skills";
-import { needsAdapterLink, resolveAgentGlobalSkillsDir } from "../agents/capabilities";
+import { resolveAgentGlobalSkillsDir } from "../agents/capabilities";
+import { filterActiveAdapters } from "../agents/detect";
 import { computeTreeDigest, copySkillTree } from "../core/digest";
 import { KaskError } from "../core/errors";
 import { createDirSymlink, resolveCanonicalPath } from "../core/fs";
 import { digestToDirName, getBundledSkillsDir, getGlobalSkillsDir } from "../core/paths";
 import type { SetupActionRecord } from "./fs";
-import type { DetectedAgent, RuntimeEnv } from "../types";
+import type { DetectedAgent, KaskConfig, RuntimeEnv } from "../types";
 
 function resolveBundledSkillSources() {
   try {
@@ -182,7 +183,7 @@ async function linkGlobalSkillSafely(
 
 export async function setupBundledSkills(
   detected: DetectedAgent[],
-  options: { dryRun: boolean; force: boolean; env: RuntimeEnv },
+  options: { config: KaskConfig; dryRun: boolean; force: boolean; env: RuntimeEnv },
 ) {
   const actions: SetupActionRecord[] = [];
   const skills = resolveBundledSkillSources();
@@ -190,7 +191,7 @@ export async function setupBundledSkills(
 
   const canonicalSharedDir = await resolveCanonicalPath(sharedDir);
 
-  const globalAdapters = detected.filter((a) => a.active && needsAdapterLink(a.capability, true));
+  const globalAdapters = filterActiveAdapters(detected, options.config, true);
 
   for (const skill of skills) {
     const materialized = await materializeBundledSkill(
@@ -220,8 +221,8 @@ export async function setupBundledSkills(
       status,
     });
 
-    for (const agent of globalAdapters) {
-      const agentSkillsDir = resolveAgentGlobalSkillsDir(agent.capability, options.env);
+    for (const adapter of globalAdapters) {
+      const agentSkillsDir = resolveAgentGlobalSkillsDir(adapter, options.env);
 
       if (!agentSkillsDir || (await resolveCanonicalPath(agentSkillsDir)) === canonicalSharedDir) {
         continue;
@@ -238,7 +239,7 @@ export async function setupBundledSkills(
 
       actions.push({
         component: "skills",
-        target: `${agent.capability.id}:${skill.name}`,
+        target: `${adapter.id}:${skill.name}`,
         path: agentLink,
         status: agentStatus,
       });

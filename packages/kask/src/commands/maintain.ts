@@ -1,7 +1,7 @@
 import { declareOutput, defineCommand } from "@crustjs/core";
 import { confirmation, nextSteps } from "@crustjs/extensions";
 import { multifilter } from "@crustjs/prompts";
-import { bold, cyan, dim, green, table, yellow } from "@crustjs/style";
+import { dim, green, table, yellow } from "@crustjs/style";
 import { resolveVaultRef } from "../core/addressing";
 import { KaskError } from "../core/errors";
 import { runGarbageCollect } from "../project/gc";
@@ -9,15 +9,8 @@ import { readVaultLock } from "../vault/catalog";
 import { checkVaultUpdates, removeFromVault, restoreVault, updateVault } from "../vault/maintain";
 import { upgradeCommand } from "./activate";
 import { buildVaultTargetChoices, canGuide, isJsonOutput } from "./interactive";
-import { displayRepo, withSpinner } from "./output";
-
-function shortDigest(digest: string) {
-  return digest.startsWith("sha256:") ? digest.slice(0, 19) : digest.slice(0, 12);
-}
-
-function shortCommit(commit: string) {
-  return commit.replace(/^sha256:/, "").slice(0, 7);
-}
+import { displayRepo, printVaultUpdateDiff, shortCommit, withSpinner } from "./output";
+import { vaultAutoCommand } from "./vault-auto";
 
 export const outdatedCommand = defineCommand(
   "outdated",
@@ -33,11 +26,11 @@ export const outdatedCommand = defineCommand(
         description: "Optional repository to check (defaults to all vault repos)",
       })
       .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ args, flags, ctx, stdout }) => {
+      .action(async ({ args, flags, ctx, stdout, signal }) => {
         const results = await withSpinner(
           flags,
           { running: "Checking upstream for updates", done: "Checked upstream for updates" },
-          () => checkVaultUpdates(args.repo),
+          () => checkVaultUpdates(args.repo, process.env, { signal }),
         );
 
         if (results.length === 0) {
@@ -108,7 +101,7 @@ export const updateCommand = defineCommand(
         },
       })
       .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ args, flags, ctx, stdout, stderr }) => {
+      .action(async ({ args, flags, ctx, stdout, stderr, signal }) => {
         const result = await withSpinner(
           flags,
           { running: "Updating vault from upstream", done: "Fetched upstream changes" },
@@ -117,6 +110,7 @@ export const updateCommand = defineCommand(
               diff: flags.diff,
               dryRun: flags["dry-run"],
               allowUntrusted: flags["allow-untrusted"],
+              signal,
             }),
         );
 
@@ -133,27 +127,7 @@ export const updateCommand = defineCommand(
         const prefix = result.dryRun ? "[dry-run] " : "";
 
         for (const u of result.updates) {
-          const label = `${u.repoKey}#${u.skillName}`;
-
-          if (u.change === "added") {
-            stdout(
-              `${prefix}${green("+ added")} ${bold(label)} ${dim(shortDigest(u.toDigest ?? ""))}`,
-            );
-          } else if (u.change === "removed") {
-            stdout(`${prefix}${yellow("- removed")} ${bold(label)}`);
-          } else {
-            stdout(
-              `${prefix}${cyan("~ updated")} ${bold(label)} ${dim(shortDigest(u.fromDigest ?? ""))} -> ${dim(shortDigest(u.toDigest ?? ""))}`,
-            );
-
-            if (u.fileDiff) {
-              for (const f of u.fileDiff.added) stdout(`    ${green("+")} ${f}`);
-
-              for (const f of u.fileDiff.modified) stdout(`    ${cyan("~")} ${f}`);
-
-              for (const f of u.fileDiff.removed) stdout(`    ${yellow("-")} ${f}`);
-            }
-          }
+          printVaultUpdateDiff(u, stdout, { prefix, fullRepoKey: true });
         }
 
         stdout(
@@ -314,26 +288,28 @@ export const vaultCommand = defineCommand(
     description: "Manage the local kask vault",
   },
   (cmd) =>
-    cmd.command(
-      "restore",
-      {
-        description: "Re-hydrate vault store trees and symlinks from vault-lock.json",
-      },
-      (sub) =>
-        sub.output(declareOutput<Record<string, unknown>>()).action(async ({ flags, stdout }) => {
-          const result = await withSpinner(
-            flags,
-            { running: "Restoring vault store", done: "Restored vault store" },
-            () => restoreVault(),
-          );
+    cmd
+      .command(
+        "restore",
+        {
+          description: "Re-hydrate vault store trees and symlinks from vault-lock.json",
+        },
+        (sub) =>
+          sub.output(declareOutput<Record<string, unknown>>()).action(async ({ flags, stdout }) => {
+            const result = await withSpinner(
+              flags,
+              { running: "Restoring vault store", done: "Restored vault store" },
+              () => restoreVault(),
+            );
 
-          stdout(
-            `${green("Vault restored")}: ${result.restored.length} fetched, ${result.alreadyPresent.length} already present.`,
-          );
+            stdout(
+              `${green("Vault restored")}: ${result.restored.length} fetched, ${result.alreadyPresent.length} already present.`,
+            );
 
-          return result;
-        }),
-    ),
+            return result;
+          }),
+      )
+      .add(vaultAutoCommand),
 );
 
 export const gcCommand = defineCommand(

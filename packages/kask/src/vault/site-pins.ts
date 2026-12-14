@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KaskError } from "../core/errors";
+import { KaskError, throwIfAborted } from "../core/errors";
 import { putTree } from "../core/store";
 import {
   normalizeWellKnownSegments,
@@ -82,6 +82,7 @@ function invalidPin(sourcePath: string, commitSha: string) {
 async function resolvePinnedEntry(
   source: { commitSha: string; sourcePath: string },
   assertUrl: AssertUrl | undefined,
+  signal?: AbortSignal,
 ) {
   const [base = "", name = ""] = source.sourcePath.split("#");
   const url = URL.parse(base);
@@ -100,7 +101,7 @@ async function resolvePinnedEntry(
     } satisfies WellKnownEntry;
   }
 
-  const fetched = await fetchBytes(url.href, MAX_INDEX_BYTES, assertUrl);
+  const fetched = await fetchBytes(url.href, MAX_INDEX_BYTES, assertUrl, signal);
 
   const index = parseIndex(fetched.bytes, fetched.url);
   const entry = index.version === LEGACY_VERSION && index.entries.find((e) => e.name === name);
@@ -120,18 +121,18 @@ export async function fetchPinnedWellKnownTree(
   source: { locator: string; commitSha: string; sourcePath: string },
   expectedDigest: string | undefined,
   env: RuntimeEnv,
-  options?: { repair?: boolean; assertUrl?: AssertUrl },
+  options?: { repair?: boolean; assertUrl?: AssertUrl; signal?: AbortSignal },
 ) {
   parseWellKnownLocator(source.locator);
 
-  const entry = await resolvePinnedEntry(source, options?.assertUrl);
+  const entry = await resolvePinnedEntry(source, options?.assertUrl, options?.signal);
 
   const workDir = await mkdtemp(join(tmpdir(), "kask-well-known-"));
 
   try {
     const skillDir = join(workDir, "skill");
 
-    await materializeWellKnownSkill(entry, skillDir, options?.assertUrl);
+    await materializeWellKnownSkill(entry, skillDir, options?.assertUrl, options?.signal);
 
     return await putTree(skillDir, env, {
       ...(expectedDigest ? { expectedDigest } : {}),
@@ -142,14 +143,23 @@ export async function fetchPinnedWellKnownTree(
   }
 }
 
-async function latestLegacyDigests(entries: WellKnownEntry[], names: string[]) {
+async function latestLegacyDigests(
+  entries: WellKnownEntry[],
+  names: string[],
+  signal?: AbortSignal,
+) {
   const workDir = await mkdtemp(join(tmpdir(), "kask-well-known-"));
 
   try {
     const digests = new Map<string, string>();
 
     for (const entry of entries.filter((e) => names.includes(e.name))) {
-      digests.set(entry.name, await materializeWellKnownSkill(entry, join(workDir, entry.name)));
+      throwIfAborted(signal);
+
+      digests.set(
+        entry.name,
+        await materializeWellKnownSkill(entry, join(workDir, entry.name), undefined, signal),
+      );
     }
 
     return digests;
@@ -158,9 +168,16 @@ async function latestLegacyDigests(entries: WellKnownEntry[], names: string[]) {
   }
 }
 
-export async function checkWellKnownUpstream(repoRec: VaultRepoRecord) {
+export async function checkWellKnownUpstream(
+  repoRec: VaultRepoRecord,
+  options?: { signal?: AbortSignal | undefined },
+) {
   try {
-    const index = await loadWellKnownIndex(parseWellKnownLocator(repoRec.source).locator);
+    const index = await loadWellKnownIndex(
+      parseWellKnownLocator(repoRec.source).locator,
+      undefined,
+      options?.signal,
+    );
 
     const installed = Object.values(repoRec.skills);
     const pins = new Map(index.entries.map((e) => [e.name, e.pin]));
@@ -170,6 +187,7 @@ export async function checkWellKnownUpstream(repoRec: VaultRepoRecord) {
         ? await latestLegacyDigests(
             index.entries,
             installed.map((s) => s.name),
+            options?.signal,
           )
         : new Map(index.entries.map((e) => [e.name, e.digest ?? ""]));
 
@@ -191,6 +209,8 @@ export async function checkWellKnownUpstream(repoRec: VaultRepoRecord) {
       status: upToDate ? ("up-to-date" as const) : ("update-available" as const),
     };
   } catch (err) {
+    if (options?.signal?.aborted) throw err;
+
     return {
       latestSha: null as string | null,
       status: "error" as const,
