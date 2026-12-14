@@ -1,3 +1,16 @@
+## @chocockc/kask@0.4.0
+
+### Features
+
+- **Hardened no-checkout Git fetching**: `kask add`, `kask update`, `kask install --frozen`, and `kask vault restore` now fetch commits into an isolated temporary bare Git repository (`git init --bare` + `git fetch --no-tags`) and stream only relevant skill blobs out of the object database via `git --literal-pathspecs ls-tree -r -z` and `git cat-file --batch`, without ever populating a Git working tree. Repo-local Git environment variables and conflicting pathspec variables are stripped, hooks and templates are neutralized, commit SHA pins are verified against the resolved commit, case/Unicode/symlink-ancestor path collisions and `.git` variants (`.GIT`, `.git.`, `git~N`, HFS+ ignorable characters) are rejected before writing.
+- **Expanded agent harness catalog (27 agents)**: Added built-in detection, trigger prefixes (`/skill:<name>` for Pi, Oh My Pi, and Kimi), manual-mode metadata, and capability entries for Pi Coding Agent (`pi`), Oh My Pi (`oh-my-pi`), Factory Droid CLI (`factory-droid`), Devin CLI (`devin`), Grok Build CLI (`grok-build`), Kimi Code CLI (`kimi`), Kilo Code CLI (`kilo`), and Hermes Agent (`hermes`, universal in projects and global-adapter under `$HERMES_HOME/skills/`). Global-only adapters (`antigravity`, `hermes`) now honor `agents.mode === "pinned"` across `use -g`, `setup --skills`, `status -g`, and `agents --configure`.
+- **Periodic vault update runner (`kask vault auto`)**: Added `kask vault auto [repo]` for vault-only update checks and updates (`--apply`, `--diff`, `--allow-untrusted`, `--interval <duration>`). Runs a single pass by default (returning one JSON object under `--json`), loops continuously with O(1)-memory NDJSON streaming only when `--interval` is passed, never modifies pinned project lockfiles, and skips plain non-git local folders.
+
+### Migration Notes
+
+- **Raw Git blob hashing & Git LFS**: Because skills are now extracted directly from Git tree objects rather than a checked-out working tree, `.gitattributes` working-tree conversions (`eol=crlf`, `ident`, `working-tree-encoding`), `core.autocrlf`, and Git LFS smudge filters are no longer applied—Git LFS files arrive as their raw pointer text. Tree hashing also now skips `.DS_Store` case-insensitively and rejects/ignores `.git` variants (`.GIT`, `.git.`, `git~N`, HFS+ ignorable characters). Existing `.agents/skills-lock.json` entries pinned for repositories relying on those filters (or created on Windows with `core.autocrlf=true`) may report `DIGEST_MISMATCH` during `kask install --frozen` or `kask vault restore`; run `kask update` and `kask upgrade` to re-pin against deterministic raw Git blob digests.
+- **Windows symlinks**: On Windows without Developer Mode or symlink privileges, symlink entries in a Git skill fall back to plain text files containing the target path, which hash differently from POSIX symlinks. Enable Windows Developer Mode to reproduce cross-platform lockfiles containing symlinks instead of re-pinning from Windows.
+
 ## @chocockc/kask@0.3.2
 
 ### Fixes

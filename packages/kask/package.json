@@ -1,6 +1,6 @@
 {
   "name": "@chocockc/kask",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "description": "Local-first, CrustJS-powered skill package manager and MCP server for AI coding agents",
   "license": "MIT",
