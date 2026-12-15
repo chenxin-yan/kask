@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import { KaskError } from "./errors";
 import { expandTilde } from "./paths";
 import { sanitizeSkillName } from "./spec";
+import { trimChar } from "./text";
+import { getOwn } from "../schemas";
 import {
   BARE_DOMAIN_RE,
   isHostLikeSegment,
@@ -218,10 +220,7 @@ export function parseAddress(rawInput: string, options?: { cwd?: string; env?: R
 
     const host = url.hostname.toLowerCase();
 
-    const segments = url.pathname
-      .replace(/^\/+|\/+$/g, "")
-      .split("/")
-      .filter(Boolean);
+    const segments = trimChar(url.pathname, "/").split("/").filter(Boolean);
 
     const lastSegment = segments.at(-1);
 
@@ -355,7 +354,7 @@ export function resolveVaultRef(
   if (
     parsed.kind === "well-known" &&
     parsed.skillName &&
-    !vault.repos[parsed.repoKey] &&
+    !getOwn(vault.repos, parsed.repoKey) &&
     BARE_DOMAIN_RE.test(rawRef.trim().split("#")[0] ?? "")
   ) {
     parsed = {
@@ -377,16 +376,16 @@ export function resolveVaultRef(
         continue;
       }
 
-      if (repoRec.skills[parsed.skillName]) {
+      if (getOwn(repoRec.skills, parsed.skillName)) {
         matches.push({ repoKey, skillName: parsed.skillName });
       }
     }
 
     if (matches.length === 0 && !parsed.ownerHint) {
       const localKey = `_local/${parsed.skillName}`;
-      const localRepo = vault.repos[localKey];
+      const localRepo = getOwn(vault.repos, localKey);
 
-      if (localRepo && localRepo.skills[parsed.skillName]) {
+      if (localRepo && getOwn(localRepo.skills, parsed.skillName)) {
         return {
           kind: "skill",
           repoKey: localKey,
@@ -441,13 +440,13 @@ export function resolveVaultRef(
 
   if (parsed.kind === "git") {
     matchedRepoKey = resolveGitOrWellKnownKey(matchedRepoKey, rawRef, (key, locator) => {
-      const rec = vault.repos[key];
+      const rec = getOwn(vault.repos, key);
 
       return Boolean(rec && (!locator || rec.source === locator));
     });
   }
 
-  const repoRec = vault.repos[matchedRepoKey];
+  const repoRec = getOwn(vault.repos, matchedRepoKey);
 
   if (!repoRec) {
     throw new KaskError(
@@ -458,7 +457,7 @@ export function resolveVaultRef(
   }
 
   if (parsed.skillName) {
-    if (!repoRec.skills[parsed.skillName]) {
+    if (!getOwn(repoRec.skills, parsed.skillName)) {
       const available = Object.keys(repoRec.skills).sort();
 
       throw new KaskError(

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseAddress } from "../core/addressing";
-import { assertWellKnownArtifactTrusted, isTrustAllowlisted } from "./pinned";
+import { assertWellKnownArtifactTrusted, evaluateTrust, isTrustAllowlisted } from "./pinned";
 import { parseWellKnownLocator } from "./site-pins";
 
 const trust = {
@@ -113,6 +113,14 @@ describe("assertWellKnownArtifactTrusted", () => {
       ),
     ).not.toThrow();
 
+    expect(() =>
+      assertWellKnownArtifactTrusted(
+        pathOnlyConfig,
+        "https://raw.example.com/acme/skills///",
+        "https://raw.example.com/acme/skills/.well-known/agent-skills/alpha/SKILL.md",
+      ),
+    ).not.toThrow();
+
     for (const outOfScope of [
       "https://raw.example.com/evil/payload/SKILL.md",
       "https://raw.example.com/acme/skills-evil/SKILL.md",
@@ -149,5 +157,35 @@ describe("assertWellKnownArtifactTrusted", () => {
         "https://cdn.example.net/download.zip",
       ),
     ).toThrow(/not in trust allowlist/);
+
+    const revoked = {
+      ...baseConfig,
+      trust: { mode: "strict" as const, hosts: [], orgs: [], repos: [] },
+    };
+
+    const wkIdx = "https://raw.example.com/acme/skills/.well-known/agent-skills/index.json";
+
+    expect(() => assertWellKnownArtifactTrusted(revoked, siteLocator, wkIdx)).toThrow(
+      /not in trust allowlist/,
+    );
+
+    const localHost = {
+      kind: "git" as const,
+      host: "local",
+      owner: "team",
+      repo: "repo",
+      repoKey: "_local/repo",
+      locator: "http://127.0.0.1:8080/team/repo.git",
+    };
+
+    expect(evaluateTrust(parseAddress("https://local/org/repo") as never, revoked).action).toBe(
+      "deny",
+    );
+
+    expect(evaluateTrust(localHost, revoked).action).toBe("deny");
+
+    expect(evaluateTrust(parseAddress("/tmp/my-local-skills") as never, revoked).action).toBe(
+      "allow",
+    );
   });
 });

@@ -3,7 +3,7 @@ import { KaskConfigSchema, PartialKaskConfigSchema, validateWithSchema } from ".
 import { getConfigPath, getKaskHome } from "./paths";
 import type { KaskConfig, RuntimeEnv } from "../types";
 
-function defaultConfig(env: RuntimeEnv = process.env) {
+export function defaultConfig(env: RuntimeEnv = process.env) {
   const config: KaskConfig = {
     version: 1,
     vaultDir: env.KASK_HOME ? getKaskHome(env) : "~/.kask",
@@ -65,12 +65,14 @@ function mergeConfigWithDefaults(raw: unknown, env: RuntimeEnv) {
 }
 
 function getConfigStore(env: RuntimeEnv = process.env) {
+  const def = defaultConfig(env);
+
   return createStore({
     dirPath: getKaskHome(env),
     name: "config",
     fields: {
       version: { type: "number", default: 1 },
-      vaultDir: { type: "string", default: "~/.kask" },
+      vaultDir: { type: "string", default: def.vaultDir },
       agents: { raw: true },
       trust: { raw: true },
       presets: { raw: true },

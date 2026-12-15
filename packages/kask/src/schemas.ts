@@ -132,6 +132,7 @@ const VaultRepoRecordSchema = z.object({
   commitSha: z.string().exactOptional(),
   selection: z.union([z.literal("all"), z.array(z.string())]),
   excludedSkills: z.array(SpecSkillNameSchema).exactOptional(),
+  discoveryVersion: z.number().int().positive().exactOptional(),
   detectedRouter: z.string().nullable().exactOptional(),
   availableSkills: z.array(z.string()),
   skills: z.record(SpecSkillNameSchema, VaultSkillRecordSchema),
@@ -303,6 +304,10 @@ export function validateWithSchema<T>(
   }
 
   return result.data;
+}
+
+export function getOwn<T>(record: Record<string, T> | undefined, key: string) {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 export function parsePersistedJson<T>(

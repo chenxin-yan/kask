@@ -8,6 +8,7 @@ import {
 } from "../agents/detect";
 import { readConfig } from "../core/config";
 import { getProjectSkillsDir, getScopeRoot } from "../core/paths";
+import { getOwn } from "../schemas";
 import { readVaultLock } from "../vault/catalog";
 import { makeStateKey, readProjectLock, readProjectState } from "./io";
 import type { DeliveryMode, RuntimeEnv } from "../types";
@@ -74,7 +75,9 @@ export async function getProjectStatus(options?: {
         const [repoKey, skillName] = entry.id.split("#");
 
         const vaultSkill =
-          repoKey && skillName ? vault.repos[repoKey]?.skills[skillName] : undefined;
+          repoKey && skillName
+            ? getOwn(getOwn(vault.repos, repoKey)?.skills, skillName)
+            : undefined;
 
         const drift = !vaultSkill
           ? "not-in-vault"
@@ -95,12 +98,12 @@ export async function getProjectStatus(options?: {
           triggers: notes.triggers,
         });
       } else {
-        const repoRec = vault.repos[entry.id];
+        const repoRec = getOwn(vault.repos, entry.id);
         let anyBehind = false;
         let allMissing = true;
 
         const members = entry.members.map((m) => {
-          const vs = repoRec?.skills[m.name];
+          const vs = getOwn(repoRec?.skills, m.name);
 
           if (vs) allMissing = false;
 

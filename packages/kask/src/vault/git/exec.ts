@@ -30,7 +30,14 @@ const HARDENED_GIT_FLAGS = [
   "protocol.ext.allow=never",
   "gc.auto=0",
   "maintenance.auto=false",
+  "core.fsmonitor=false",
 ].flatMap((entry) => ["-c", entry]);
+
+const GH_TOKEN_CACHE_TTL_MS = 30_000;
+const GH_TOKEN_CACHE_MAX_ENTRIES = 64;
+
+const ghTokenCache = new Map<string, { token: string | null; expiresAt: number }>();
+const ghTokenInFlight = new Map<string, Promise<string | null>>();
 
 const FORBIDDEN_REF_CHARS_RE = /[:^~*?[\]\\\s]/;
 
@@ -153,22 +160,92 @@ export async function execGitLsTree(
   });
 }
 
-async function resolveGithubAuthToken(env: RuntimeEnv = process.env, signal?: AbortSignal) {
-  const fromEnv = env.GITHUB_TOKEN || env.GH_TOKEN;
+const GH_AUTH_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "XDG_CONFIG_HOME",
+  "GH_CONFIG_DIR",
+  "GH_HOST",
+  "GH_ENTERPRISE_TOKEN",
+  "GITHUB_ENTERPRISE_TOKEN",
+] as const;
 
-  if (fromEnv && fromEnv.trim() !== "") return fromEnv.trim();
+function getGithubAuthCacheKey(env: RuntimeEnv) {
+  return GH_AUTH_ENV_KEYS.map((k) => env[k] ?? "").join("\0");
+}
 
-  try {
-    const res = await execQuiet(["gh", "auth", "token"], { env, timeoutMs: 5_000, signal });
+function setCachedGithubToken(key: string, token: string | null) {
+  ghTokenCache.delete(key);
 
-    if (res.exitCode === 0 && res.stdout.trim() !== "") return res.stdout.trim();
-  } catch (err) {
-    if (signal?.aborted) throw err;
+  if (ghTokenCache.size >= GH_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldest = ghTokenCache.keys().next().value;
 
-    return null;
+    if (oldest !== undefined) ghTokenCache.delete(oldest);
   }
 
-  return null;
+  ghTokenCache.set(key, { token, expiresAt: Date.now() + GH_TOKEN_CACHE_TTL_MS });
+}
+
+async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal) {
+  if (!signal) return promise;
+
+  throwIfAborted(signal);
+
+  let onAbort: (() => void) | undefined;
+
+  const aborted = new Promise<never>((_r, reject) => {
+    onAbort = () => reject(signal.reason ?? new Error("Operation aborted."));
+
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function resolveGithubAuthToken(env: RuntimeEnv = process.env, signal?: AbortSignal) {
+  throwIfAborted(signal);
+
+  const fromEnv = env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim();
+
+  if (fromEnv) return fromEnv;
+
+  const key = getGithubAuthCacheKey(env);
+  const cached = ghTokenCache.get(key);
+
+  if (cached && cached.expiresAt > Date.now()) return cached.token;
+
+  if (cached) ghTokenCache.delete(key);
+
+  let pending = ghTokenInFlight.get(key);
+
+  if (!pending) {
+    const created = execQuiet(["gh", "auth", "token", "--hostname", "github.com"], {
+      env,
+      timeoutMs: 5_000,
+    })
+      .then((res) => (res.exitCode === 0 && res.stdout.trim() ? res.stdout.trim() : null))
+      .catch(() => null)
+      .then((token) => {
+        setCachedGithubToken(key, token);
+
+        return token;
+      })
+      .finally(() => {
+        if (ghTokenInFlight.get(key) === created) ghTokenInFlight.delete(key);
+      });
+
+    pending = created;
+
+    ghTokenInFlight.set(key, pending);
+  }
+
+  return awaitWithSignal(pending, signal);
 }
 
 export function buildSanitizedGitEnv(env: RuntimeEnv) {

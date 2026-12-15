@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { getProjectSkillsDir, getScopeRoot, getTreeDir } from "../core/paths";
 import { validateSkillDirectory } from "../core/spec";
 import { hasTree, verifyTree } from "../core/store";
+import { getOwn } from "../schemas";
 import { readVaultLock } from "../vault/catalog";
 import {
   checkDestinationOwnership,
@@ -178,9 +179,9 @@ export async function runDoctor(options?: {
       checkDirNameMatch: true,
     });
 
-    if (!spec.valid) {
-      const isManaged = Boolean(state.managed[key]);
+    const isManaged = Boolean(state.managed[key]);
 
+    if (!spec.valid) {
       issues.push({
         severity: isManaged ? "error" : "warning",
         category: "spec",
@@ -188,6 +189,15 @@ export async function runDoctor(options?: {
         message: isManaged
           ? `Active skill "${key}" failed Agent Skills spec check: ${spec.errors.join("; ")}`
           : `[external] Unmanaged skill "${key}" failed Agent Skills spec check: ${spec.errors.join("; ")}`,
+      });
+    } else if (spec.frontmatterWarnings.length > 0) {
+      issues.push({
+        severity: "warning",
+        category: "spec",
+        path: key,
+        message: isManaged
+          ? `Active skill "${key}" has non-strict SKILL.md frontmatter: ${spec.frontmatterWarnings.join("; ")}`
+          : `[external] Unmanaged skill "${key}" has non-strict SKILL.md frontmatter: ${spec.frontmatterWarnings.join("; ")}`,
       });
     }
   }
@@ -252,7 +262,9 @@ export async function runDoctor(options?: {
         const [repoKey, skillName] = entry.id.split("#");
 
         const vaultSkill =
-          repoKey && skillName ? vault.repos[repoKey]?.skills[skillName] : undefined;
+          repoKey && skillName
+            ? getOwn(getOwn(vault.repos, repoKey)?.skills, skillName)
+            : undefined;
 
         if (vaultSkill && vaultSkill.treeDigest !== entry.treeDigest) {
           issues.push({

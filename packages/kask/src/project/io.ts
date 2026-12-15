@@ -16,7 +16,11 @@ import { ProjectLockSchema, ProjectStateSchema, parsePersistedJson } from "../sc
 import type { ProjectLock, ProjectState } from "../types";
 
 export function emptyProjectLock() {
-  const lock: ProjectLock = { version: 1, projectionVersion: 1, entries: [] };
+  const lock: ProjectLock = {
+    version: 1,
+    projectionVersion: 1,
+    entries: [],
+  };
 
   return lock;
 }
@@ -39,9 +43,7 @@ export async function readProjectLock(scopeRoot: string) {
 
     return parsePersistedJson(ProjectLockSchema, raw, "skills-lock.json", lockPath);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-
-    if (code === "ENOENT") return null;
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
 
     throw err;
   }
@@ -57,9 +59,7 @@ export async function readProjectState(scopeRoot: string) {
 
     return parsePersistedJson(ProjectStateSchema, raw, ".kask-state.json", statePath);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-
-    if (code === "ENOENT") return emptyProjectState();
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return emptyProjectState();
 
     throw err;
   }
@@ -72,13 +72,12 @@ async function assertSafeProjectMetadataDir(scopeRoot: string) {
 async function assertNotSymlinkLeaf(filePath: string) {
   const st = await lstat(filePath).catch(() => null);
 
-  if (st?.isSymbolicLink()) {
+  if (st?.isSymbolicLink())
     throw new KaskError(
       "SECURITY_VIOLATION",
       `Refusing to write project metadata through symlink "${filePath}".`,
       { details: { filePath } },
     );
-  }
 }
 
 export async function withProjectLock<T>(scopeRoot: string, fn: () => Promise<T>) {
@@ -94,11 +93,7 @@ export async function withProjectLock<T>(scopeRoot: string, fn: () => Promise<T>
 export function makeStateKey(scopeRoot: string, absPath: string) {
   const rel = relative(scopeRoot, absPath);
 
-  if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
-    return toPosixPath(rel);
-  }
-
-  return toPosixPath(absPath);
+  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? toPosixPath(rel) : toPosixPath(absPath);
 }
 
 export function resolveStateKeyPath(scopeRoot: string, stateKey: string) {
@@ -456,9 +451,7 @@ export async function assertProjectMetadataWritable(
 ) {
   await assertSafeProjectMetadataDir(scopeRoot);
 
-  for (const filePath of paths) {
-    await assertNotSymlinkLeaf(filePath);
-  }
+  for (const filePath of paths) await assertNotSymlinkLeaf(filePath);
 }
 
 export async function cleanupEmptyCreatedDirs(
@@ -477,13 +470,13 @@ export async function cleanupEmptyCreatedDirs(
   for (const key of sorted) {
     const abs = resolve(resolveStateKeyPath(scopeRoot, key));
 
-    if (abs === resolvedScope || abs === resolvedAgentsDir) continue;
-
-    if (!isPathInsideBase(resolvedScope, abs)) continue;
-
-    const isAdapterAncestor = adapterRoots.some((root) => isPathInsideBase(abs, root));
-
-    if (!isAdapterAncestor) continue;
+    if (
+      abs === resolvedScope ||
+      abs === resolvedAgentsDir ||
+      !isPathInsideBase(resolvedScope, abs) ||
+      !adapterRoots.some((root) => isPathInsideBase(abs, root))
+    )
+      continue;
 
     try {
       await assertNoEscapingSymlinkAncestors(scopeRoot, abs);

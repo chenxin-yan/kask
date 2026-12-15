@@ -1,16 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import YAML from "yaml";
 import { computeTreeDigest } from "../src/core/digest";
 import { getTreeDir } from "../src/core/paths";
+import { parseSkillMarkdown } from "../src/core/spec";
+import { putTree } from "../src/core/store";
+import { buildAliasProjection, buildManualProjection } from "../src/project/projections";
+import { readVaultLock } from "../src/vault/catalog";
 import {
   createBareGitSkillRepo,
   createTestSandbox,
   makeSkillMd,
   type TestSandbox,
 } from "./sandbox.test-utils";
-import { readVaultLock } from "../src/vault/catalog";
 
 const sandboxes: TestSandbox[] = [];
 
@@ -257,5 +260,100 @@ describe("Phase 3: --manual wrappers and --pack=upstream", () => {
 
     expect(colRes.exitCode).not.toBe(0);
     expect(colRes.stderr).toContain("kask-skills");
+  });
+
+  test("warns in doctor for tolerant frontmatter, quotes YAML-ambiguous router names, and protects store immutability", async () => {
+    const sb = await makeSandbox();
+
+    const fixture = await createBareGitSkillRepo(sb.root, "edge-proj-repo", [
+      {
+        path: "skills/prefixed/SKILL.md",
+        content:
+          "<!-- gen -->\n\n---\nname: prefixed\ndescription: Summary: unquoted colon\n---\n\n# P\n",
+      },
+      {
+        path: "skills/ask-case/SKILL.md",
+        content: makeSkillMd("ask-case", "Router for one and prefixed", "Pick one.\n"),
+      },
+      { path: "skills/ask-case/Kask-Skills/existing.txt", content: "keep\n" },
+      { path: "skills/one/SKILL.md", content: makeSkillMd("one", "One") },
+      {
+        path: "skills/one/Agents/openai.yaml",
+        content: "policy:\n  allow_implicit_invocation: true\n",
+      },
+    ]);
+
+    expect((await sb.runCli(["add", fixture.bareDir, "--all"])).exitCode).toBe(0);
+
+    const skills = (await readVaultLock(sb.env)).repos["_local/edge-proj-repo"]?.skills ?? {};
+
+    const proj = await sb.makeProject("edge-proj", { git: true });
+
+    const run = (argv: string[]) => sb.runCli(argv, { cwd: proj });
+
+    expect((await run(["use", "prefixed"])).exitCode).toBe(0);
+
+    const doc = JSON.parse((await run(["doctor", "--json"])).stdout) as {
+      ok: boolean;
+      issues: Array<{ category: string; severity: string }>;
+    };
+
+    expect(doc.ok).toBe(true);
+    expect(doc.issues.some((i) => i.category === "spec" && i.severity === "warning")).toBe(true);
+
+    expect((await run(["use", "prefixed", "--name", "p-alias", "--manual"])).exitCode).toBe(0);
+
+    const projMd = await readFile(join(proj, ".agents", "skills", "p-alias", "SKILL.md"), "utf8");
+
+    expect(projMd.startsWith("---\n")).toBe(true);
+    expect(projMd).toContain("<!-- gen -->");
+
+    expect(parseSkillMarkdown(projMd)).toMatchObject({
+      warnings: [],
+      parsed: { frontmatter: { name: "p-alias", description: "Summary: unquoted colon" } },
+    });
+
+    expect(
+      (await run(["use", "_local/edge-proj-repo", "--pack=generate", "--name", "true"])).exitCode,
+    ).toBe(0);
+
+    expect(await readFile(join(proj, ".agents", "skills", "true", "SKILL.md"), "utf8")).toContain(
+      'name: "true"',
+    );
+
+    expect((await run(["use", "_local/edge-proj-repo", "--pack=upstream"])).stderr).toContain(
+      "Kask-Skills",
+    );
+
+    expect((await run(["use", "one", "--manual"])).stderr).toContain("Agents");
+
+    const lowerDir = join(sb.root, "lower-src");
+
+    await mkdir(lowerDir, { recursive: true });
+
+    await writeFile(join(lowerDir, "skill.md"), makeSkillMd("lower", "Lowercase"));
+
+    const lower = await putTree(lowerDir, sb.env);
+
+    const aliasP = await buildAliasProjection({
+      treeDigest: lower.digest,
+      publicName: "l-alias",
+      env: sb.env,
+    });
+
+    const manualP = await buildManualProjection({ treeDigest: lower.digest, env: sb.env });
+
+    for (const dir of [aliasP.dir, manualP.dir])
+      expect((await readdir(dir)).filter((e) => e.toLowerCase() === "skill.md")).toEqual([
+        "SKILL.md",
+      ]);
+
+    for (const d of [
+      skills["prefixed"]!.treeDigest,
+      skills["ask-case"]!.treeDigest,
+      skills["one"]!.treeDigest,
+      lower.digest,
+    ])
+      expect(await computeTreeDigest(getTreeDir(d, sb.env))).toBe(d);
   });
 });

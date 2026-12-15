@@ -8,7 +8,7 @@ When running in a non-interactive shell or agent tool call, pass explicit positi
 
 | Command | Usage & Key Flags | Guided TTY Behavior |
 | --- | --- | --- |
-| `add` | `kask add <source> [-s <skill>...] [--all] [--pick] [-u\|--use] [-g\|--global] [--copy] [--flat] [--pack\|--pack=generate\|--pack=upstream] [--manual] [--name <name>] [--project <dir>] [--allow-untrusted] [--force]` | Missing `<source>` prompts for repo/path; a multi-skill repo without `-s`/`#skill`/`--all` asks "add all" vs "choose skills"; `--pick` jumps straight to the fuzzy `multifilter`. Non-TTY/`--json` adds all skills. |
+| `add` | `kask add <source> [-s <skill-or-glob>...] [--exclude <pattern>...] [--all] [--pick] [-u\|--use] [-g\|--global] [--copy] [--flat] [--pack\|--pack=generate\|--pack=upstream] [--manual] [--name <name>] [--project <dir>] [--allow-untrusted] [--force]` | Missing `<source>` prompts for repo/path; a multi-skill repo without `-s`/`#skill`/`--all` asks "add all" vs "choose skills"; `--pick` jumps straight to the fuzzy `multifilter`. Non-TTY/`--json` adds all skills. |
 | `list` (`ls`) | `kask list [group]` | Read-only table of local vault skills. |
 | `search` | `kask search [query...] [--limit <1..100>] [--project <dir>]` | Searches names, tags, descriptions, repos, and `SKILL.md` bodies; marks skills active in the project. Missing query prompts for search input. |
 | `inspect` | `kask inspect [ref] [--body\|--full]` | Missing `<ref>` or multi-skill repo ref opens fuzzy `filter` picker. |
@@ -38,6 +38,7 @@ When running in a non-interactive shell or agent tool call, pass explicit positi
 | `migrate` | `kask migrate [--dry-run] [--apply] [--clean-links] [--include-external] [--project <dir>] [-y\|--yes]` | Bare `kask migrate` scans first, lets you choose import and/or clean-links, and confirms before applying. |
 | `mcp` | `kask mcp [--allow-root <dir>...]` | Serves 6 direct MCP tools over stdio (never pollutes stdout). |
 | `mcp config` | `kask mcp config [--agent <claude\|cursor\|vscode>] [--allow-root <dir>...]` | Prints client MCP JSON (and `claude mcp add` hint on stderr for Claude). |
+| `config` | `kask config [list\|ls\|get <key>\|set <key> <val...> [--empty]\|unset <key>\|path\|schema]` | Inspect or update `~/.kask/config.json` (and print its JSON Schema); no prompts. |
 | `agents` | `kask agents [--configure] [--pin <id>...] [--unpin <id>...] [--disable <id>...] [--enable <id>...] [--mode <auto\|pinned>] [--all]` | `--configure` walks through adapter mode, pinned adapters, and disabled adapters interactively. |
 | `preset list` (`ls`) | `kask preset list` | Lists named `@presets` in `~/.kask/config.json`. |
 | `preset set` | `kask preset set <name> [targets...]` | Missing `<name>` prompts via `prompts()`; missing targets opens fuzzy `multifilter` over vault. |

@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import YAML from "yaml";
 import { KaskError } from "../core/errors";
@@ -8,23 +8,20 @@ import {
   extractFrontmatterParts,
   isValidSpecSkillName,
   parseSkillMarkdown,
+  prependLeadingCommentsToBody,
   recoverUnquotedColonScalars,
   sanitizeSkillName,
 } from "../core/spec";
 import { assertTreePresent, putProjection } from "../core/store";
+import {
+  inspectManualAgentsDir,
+  linkSiblingEntries,
+  linkTreeEntry,
+  normalizeEntryKey,
+  readTreeSkillMd,
+  writeExclusiveFile,
+} from "./projection-fs";
 import type { PackMemberRecord, RouterStrategy, RuntimeEnv } from "../types";
-
-async function linkTreeEntry(srcAbs: string, relTarget: string, destAbs: string) {
-  const st = await lstat(srcAbs);
-
-  if (st.isDirectory()) {
-    await createDirSymlink(relTarget, destAbs);
-
-    return;
-  }
-
-  await symlink(relTarget, destAbs);
-}
 
 interface RouterProjectionResult {
   digest: string;
@@ -34,49 +31,60 @@ interface RouterProjectionResult {
   warnings: string[];
 }
 
-function escapeSingleLineYaml(value: string) {
-  const singleLine = value.replace(/\s+/g, " ").trim();
+export interface RouterMemberInput {
+  name: string;
+  treeDigest: string;
+  description?: string;
+}
 
-  return JSON.stringify(singleLine);
+function escapeSingleLineYaml(value: string) {
+  return JSON.stringify(value.replace(/\s+/g, " ").trim());
+}
+
+function formatYamlStringScalar(value: string) {
+  try {
+    if (YAML.parse(value) === value) return value;
+  } catch {
+    return JSON.stringify(value);
+  }
+
+  return JSON.stringify(value);
 }
 
 function updateSkillFrontmatter(rawSkillMd: string, updates: Record<string, unknown>) {
   const hasBom = rawSkillMd.startsWith("\uFEFF");
+  const prefix = hasBom ? "\uFEFF" : "";
   const normalized = hasBom ? rawSkillMd.slice(1) : rawSkillMd;
   const parts = extractFrontmatterParts(normalized);
 
   if (!parts.hasFrontmatter) {
-    const doc = new YAML.Document(updates);
-    const fm = doc.toString().trimEnd();
+    const fm = new YAML.Document(updates).toString().trimEnd();
 
-    return `${hasBom ? "\uFEFF" : ""}---\n${fm}\n---\n${normalized}`;
+    return `${prefix}---\n${fm}\n---\n${normalized}`;
   }
+
+  const nextBody = parts.skippedLeadingPrefix
+    ? prependLeadingCommentsToBody(parts.body, parts.leadingPrefix)
+    : parts.body;
 
   let doc = YAML.parseDocument(parts.rawFrontmatter);
 
   if (doc.errors.length > 0) {
     const recovered = recoverUnquotedColonScalars(parts.rawFrontmatter);
 
-    if (recovered.fixedKeys.length > 0) {
-      doc = YAML.parseDocument(recovered.text);
-    }
+    if (recovered.fixedKeys.length > 0) doc = YAML.parseDocument(recovered.text);
   }
 
   if (doc.errors.length > 0 || !doc.contents || !YAML.isMap(doc.contents)) {
     const parsed = parseSkillMarkdown(normalized).parsed;
-    const baseData = parsed ? { ...parsed.frontmatter, ...updates } : updates;
-    const fallback = new YAML.Document(baseData);
+    const fallback = new YAML.Document(parsed ? { ...parsed.frontmatter, ...updates } : updates);
 
-    return `${hasBom ? "\uFEFF" : ""}---\n${fallback.toString().trimEnd()}\n---\n${parts.body}`;
+    return `${prefix}---\n${fallback.toString().trimEnd()}\n---\n${nextBody}`;
   }
 
-  for (const [key, value] of Object.entries(updates)) {
-    doc.set(key, value);
-  }
+  for (const [key, value] of Object.entries(updates)) doc.set(key, value);
 
-  const nextFm = doc.toString().trimEnd();
-
-  return `${hasBom ? "\uFEFF" : ""}---\n${nextFm}\n---\n${parts.body}`;
+  return `${prefix}---\n${doc.toString().trimEnd()}\n---\n${nextBody}`;
 }
 
 function mergeOpenAiYamlDisableImplicit(existingYaml?: string) {
@@ -87,11 +95,7 @@ function mergeOpenAiYamlDisableImplicit(existingYaml?: string) {
   const doc = YAML.parseDocument(existingYaml);
 
   if (doc.errors.length > 0 || !doc.contents || !YAML.isMap(doc.contents)) {
-    const fresh = new YAML.Document({
-      policy: { allow_implicit_invocation: false },
-    });
-
-    return fresh.toString();
+    return new YAML.Document({ policy: { allow_implicit_invocation: false } }).toString();
   }
 
   const existingPolicyNode = doc.get("policy", true);
@@ -114,16 +118,10 @@ function mergeOpenAiYamlDisableImplicit(existingYaml?: string) {
   return out.endsWith("\n") ? out : `${out}\n`;
 }
 
-export interface RouterMemberInput {
-  name: string;
-  treeDigest: string;
-  description?: string;
-}
-
 async function readMemberSummary(member: RouterMemberInput, env: RuntimeEnv) {
   const treeDir = await assertTreePresent(member.treeDigest, env);
 
-  const raw = await readFile(join(treeDir, "SKILL.md"), "utf8");
+  const { raw } = await readTreeSkillMd(treeDir);
 
   const { parsed } = parseSkillMarkdown(raw);
 
@@ -132,6 +130,49 @@ async function readMemberSummary(member: RouterMemberInput, env: RuntimeEnv) {
     hasNativeInvocationFeatures: parsed?.hasNativeInvocationFeatures ?? false,
     nativeInvocationReasons: parsed?.nativeInvocationReasons ?? [],
   };
+}
+
+async function collectMemberSummaries(
+  members: ReadonlyArray<RouterMemberInput>,
+  repoLabel: string,
+  env: RuntimeEnv,
+) {
+  const sorted = [...members].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const warnings: string[] = [];
+  const memberSummaries: Array<{ name: string; treeDigest: string; description: string }> = [];
+
+  for (const member of sorted) {
+    const info = await readMemberSummary(member, env);
+
+    memberSummaries.push({
+      name: member.name,
+      treeDigest: member.treeDigest,
+      description: info.description,
+    });
+
+    if (info.hasNativeInvocationFeatures) {
+      warnings.push(
+        `Member "${member.name}" uses native invocation-only features (${info.nativeInvocationReasons.join("; ")}) that direct file reading does not trigger. Consider activating it flat or promoting it (\`kask use ${repoLabel}#${member.name}\`).`,
+      );
+    }
+  }
+
+  return { memberSummaries, warnings };
+}
+
+async function linkRouterMembers(
+  stageDir: string,
+  memberSummaries: ReadonlyArray<{ name: string; treeDigest: string }>,
+) {
+  const subDir = join(stageDir, "kask-skills");
+
+  await mkdir(subDir);
+
+  for (const m of memberSummaries) {
+    const dirName = digestToDirName(m.treeDigest);
+
+    await createDirSymlink(`../../../trees/${dirName}`, join(subDir, m.name));
+  }
 }
 
 async function buildGeneratedRouterProjection(options: {
@@ -146,28 +187,11 @@ async function buildGeneratedRouterProjection(options: {
     ? options.publicName
     : sanitizeSkillName(options.publicName);
 
-  const sortedMembers = [...options.members].sort((a, b) =>
-    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  const { memberSummaries, warnings } = await collectMemberSummaries(
+    options.members,
+    options.repoLabel,
+    env,
   );
-
-  const warnings: string[] = [];
-  const memberSummaries: Array<{ name: string; treeDigest: string; description: string }> = [];
-
-  for (const member of sortedMembers) {
-    const info = await readMemberSummary(member, env);
-
-    memberSummaries.push({
-      name: member.name,
-      treeDigest: member.treeDigest,
-      description: info.description,
-    });
-
-    if (info.hasNativeInvocationFeatures) {
-      warnings.push(
-        `Member "${member.name}" uses native invocation-only features (${info.nativeInvocationReasons.join("; ")}) that direct file reading does not trigger. Consider activating it flat or promoting it (\`kask use ${options.repoLabel}#${member.name}\`).`,
-      );
-    }
-  }
 
   const namesList = memberSummaries.map((m) => m.name).join(", ");
   let description = `Router pack for ${options.repoLabel} skills (${namesList}). Read this navigator to locate and load the relevant sub-skill from ./kask-skills/<name>/SKILL.md.`;
@@ -178,7 +202,7 @@ async function buildGeneratedRouterProjection(options: {
 
   const lines: string[] = [
     "---",
-    `name: ${publicName}`,
+    `name: ${formatYamlStringScalar(publicName)}`,
     `description: ${escapeSingleLineYaml(description)}`,
     "metadata:",
     "  kask-projection: router",
@@ -209,24 +233,12 @@ async function buildGeneratedRouterProjection(options: {
   const skillMdContent = lines.join("\n");
 
   const stored = await putProjection(async (stageDir) => {
-    await writeFile(join(stageDir, "SKILL.md"), skillMdContent, "utf8");
+    await writeExclusiveFile(join(stageDir, "SKILL.md"), skillMdContent);
 
-    const subDir = join(stageDir, "kask-skills");
-
-    await mkdir(subDir, { recursive: true });
-
-    for (const m of memberSummaries) {
-      const relTarget = `../../../trees/${digestToDirName(m.treeDigest)}`;
-
-      await createDirSymlink(relTarget, join(subDir, m.name));
-    }
+    await linkRouterMembers(stageDir, memberSummaries);
   }, env);
 
-  return {
-    ...stored,
-    publicName,
-    warnings,
-  } satisfies RouterProjectionResult;
+  return { ...stored, publicName, warnings } satisfies RouterProjectionResult;
 }
 
 async function buildUpstreamRouterProjection(options: {
@@ -244,11 +256,13 @@ async function buildUpstreamRouterProjection(options: {
 
   const topEntries = (await readdir(routerTreeDir)).sort();
 
-  if (topEntries.includes("kask-skills")) {
+  const collidingEntry = topEntries.find((entry) => normalizeEntryKey(entry) === "kask-skills");
+
+  if (collidingEntry) {
     throw new KaskError(
       "COLLISION",
-      `Upstream router skill "${options.upstreamRouterMember.name}" already contains a "kask-skills" entry; cannot safely project with --pack=upstream.`,
-      { details: { upstreamRouter: options.upstreamRouterMember.name } },
+      `Upstream router skill "${options.upstreamRouterMember.name}" already contains a "${collidingEntry}" entry; cannot safely project with --pack=upstream.`,
+      { details: { upstreamRouter: options.upstreamRouterMember.name, entry: collidingEntry } },
     );
   }
 
@@ -256,38 +270,22 @@ async function buildUpstreamRouterProjection(options: {
     ? options.publicName
     : sanitizeSkillName(options.publicName);
 
-  const otherMembers = options.members
-    .filter((m) => m.name !== options.upstreamRouterMember.name)
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const otherMembers = options.members.filter((m) => m.name !== options.upstreamRouterMember.name);
 
-  const warnings: string[] = [];
-  const memberSummaries: Array<{ name: string; treeDigest: string; description: string }> = [];
+  const { memberSummaries, warnings } = await collectMemberSummaries(
+    otherMembers,
+    options.repoLabel,
+    env,
+  );
 
-  for (const m of otherMembers) {
-    const info = await readMemberSummary(m, env);
-
-    memberSummaries.push({
-      name: m.name,
-      treeDigest: m.treeDigest,
-      description: info.description,
-    });
-
-    if (info.hasNativeInvocationFeatures) {
-      warnings.push(
-        `Member "${m.name}" uses native invocation-only features (${info.nativeInvocationReasons.join("; ")}) that direct file reading does not trigger. Consider activating it flat or promoting it (\`kask use ${options.repoLabel}#${m.name}\`).`,
-      );
-    }
-  }
-
-  const originalSkillMd = await readFile(join(routerTreeDir, "SKILL.md"), "utf8");
+  const { raw: originalSkillMd } = await readTreeSkillMd(routerTreeDir, topEntries);
 
   const parsedOriginal = parseSkillMarkdown(originalSkillMd).parsed;
+  const renameNeeded = Boolean(parsedOriginal && parsedOriginal.frontmatter.name !== publicName);
 
-  let baseSkillMd = originalSkillMd;
-
-  if (parsedOriginal && parsedOriginal.frontmatter.name !== publicName) {
-    baseSkillMd = updateSkillFrontmatter(originalSkillMd, { name: publicName });
-  }
+  const baseSkillMd = renameNeeded
+    ? updateSkillFrontmatter(originalSkillMd, { name: publicName })
+    : originalSkillMd;
 
   const indexLines = [
     "<!-- kask:router-index -->",
@@ -301,39 +299,23 @@ async function buildUpstreamRouterProjection(options: {
     "",
   ];
 
-  const trimmedBase = baseSkillMd.replace(/\s+$/, "");
-  const combinedSkillMd = `${trimmedBase}\n\n${indexLines.join("\n")}`;
+  const combinedSkillMd = `${baseSkillMd.trimEnd()}\n\n${indexLines.join("\n")}`;
 
   const stored = await putProjection(async (stageDir) => {
-    for (const entry of topEntries) {
-      if (entry === "SKILL.md") continue;
+    await writeExclusiveFile(join(stageDir, "SKILL.md"), combinedSkillMd);
 
-      await linkTreeEntry(
-        join(routerTreeDir, entry),
-        `../../trees/${routerDirName}/${entry}`,
-        join(stageDir, entry),
-      );
-    }
+    await linkRouterMembers(stageDir, memberSummaries);
 
-    await writeFile(join(stageDir, "SKILL.md"), combinedSkillMd, "utf8");
-
-    const subDir = join(stageDir, "kask-skills");
-
-    await mkdir(subDir, { recursive: true });
-
-    for (const m of memberSummaries) {
-      await createDirSymlink(
-        `../../../trees/${digestToDirName(m.treeDigest)}`,
-        join(subDir, m.name),
-      );
-    }
+    await linkSiblingEntries(
+      routerTreeDir,
+      routerDirName,
+      stageDir,
+      topEntries,
+      new Set(["SKILL.md"]),
+    );
   }, env);
 
-  return {
-    ...stored,
-    publicName,
-    warnings,
-  } satisfies RouterProjectionResult;
+  return { ...stored, publicName, warnings } satisfies RouterProjectionResult;
 }
 
 export async function buildRouterProjection(options: {
@@ -386,24 +368,14 @@ export async function buildAliasProjection(options: {
 
   const treeDirName = digestToDirName(options.treeDigest);
 
-  const rawSkillMd = await readFile(join(treeDir, "SKILL.md"), "utf8");
+  const { topEntries, raw: rawSkillMd } = await readTreeSkillMd(treeDir);
 
   const patchedSkillMd = updateSkillFrontmatter(rawSkillMd, { name: options.publicName });
 
-  const topEntries = (await readdir(treeDir)).sort();
-
   return putProjection(async (stageDir) => {
-    for (const entry of topEntries) {
-      if (entry === "SKILL.md") continue;
+    await writeExclusiveFile(join(stageDir, "SKILL.md"), patchedSkillMd);
 
-      await linkTreeEntry(
-        join(treeDir, entry),
-        `../../trees/${treeDirName}/${entry}`,
-        join(stageDir, entry),
-      );
-    }
-
-    await writeFile(join(stageDir, "SKILL.md"), patchedSkillMd, "utf8");
+    await linkSiblingEntries(treeDir, treeDirName, stageDir, topEntries, new Set(["SKILL.md"]));
   }, env);
 }
 
@@ -418,7 +390,7 @@ export async function buildManualProjection(options: {
 
   const treeDirName = digestToDirName(options.treeDigest);
 
-  const rawSkillMd = await readFile(join(treeDir, "SKILL.md"), "utf8");
+  const { topEntries, raw: rawSkillMd } = await readTreeSkillMd(treeDir);
 
   const updates: Record<string, unknown> = { "disable-model-invocation": true };
 
@@ -432,47 +404,26 @@ export async function buildManualProjection(options: {
 
   const patchedSkillMd = updateSkillFrontmatter(rawSkillMd, updates);
 
-  const topEntries = (await readdir(treeDir)).sort();
-
-  const hasAgentsDir = topEntries.includes("agents");
-
-  let existingOpenAiYaml: string | undefined;
-  let agentsSiblings: string[] = [];
-
-  if (hasAgentsDir) {
-    const agentsPath = join(treeDir, "agents");
-
-    const st = await lstat(agentsPath);
-
-    if (st.isDirectory()) {
-      const entries = (await readdir(agentsPath)).sort();
-
-      agentsSiblings = entries.filter((e) => e !== "openai.yaml");
-
-      if (entries.includes("openai.yaml")) {
-        existingOpenAiYaml = await readFile(join(agentsPath, "openai.yaml"), "utf8");
-      }
-    }
-  }
+  const { existingOpenAiYaml, agentsSiblings } = await inspectManualAgentsDir(treeDir, topEntries);
 
   const mergedOpenAiYaml = mergeOpenAiYamlDisableImplicit(existingOpenAiYaml);
 
   return putProjection(async (stageDir) => {
-    for (const entry of topEntries) {
-      if (entry === "SKILL.md" || entry === "agents") continue;
-
-      await linkTreeEntry(
-        join(treeDir, entry),
-        `../../trees/${treeDirName}/${entry}`,
-        join(stageDir, entry),
-      );
-    }
-
-    await writeFile(join(stageDir, "SKILL.md"), patchedSkillMd, "utf8");
+    await writeExclusiveFile(join(stageDir, "SKILL.md"), patchedSkillMd);
 
     const stageAgentsDir = join(stageDir, "agents");
 
-    await mkdir(stageAgentsDir, { recursive: true });
+    await mkdir(stageAgentsDir);
+
+    await writeExclusiveFile(join(stageAgentsDir, "openai.yaml"), mergedOpenAiYaml);
+
+    await linkSiblingEntries(
+      treeDir,
+      treeDirName,
+      stageDir,
+      topEntries,
+      new Set(["SKILL.md", "agents"]),
+    );
 
     for (const sibling of agentsSiblings) {
       await linkTreeEntry(
@@ -481,7 +432,5 @@ export async function buildManualProjection(options: {
         join(stageAgentsDir, sibling),
       );
     }
-
-    await writeFile(join(stageAgentsDir, "openai.yaml"), mergedOpenAiYaml, "utf8");
   }, env);
 }

@@ -3,12 +3,13 @@ import { nextSteps } from "@crustjs/extensions";
 import { canPrompt, multifilter, select } from "@crustjs/prompts";
 import type {} from "@crustjs/prompts/extension";
 import { bold, cyan, green, yellow } from "@crustjs/style";
-import { KaskError } from "../core/errors";
+import { KaskError, throwIfAborted } from "../core/errors";
+import { formatTerminalIdentifier, formatTerminalValue } from "../core/text";
 import { useTargets } from "../project/use";
 import { addToVault } from "../vault/add";
 import { useCommand } from "./activate";
 import { inspectCommand } from "./browse";
-import { canGuide, isJsonOutput, truncateHint } from "./interactive";
+import { canGuide, isJsonOutput, isTerminalSafeArg, truncateHint } from "./interactive";
 import { displayRepo, formatRows, plural, printActivation, startSpinner } from "./output";
 import type { RouterStrategy } from "../types";
 
@@ -39,7 +40,13 @@ export const addCommand = defineCommand(
           type: "string",
           short: "s",
           multiple: true,
-          description: "Specific skill name(s) to fetch from the repository",
+          description: "Specific skill name(s) or glob pattern(s) to fetch from the repository",
+        },
+        exclude: {
+          type: "string",
+          multiple: true,
+          description:
+            "Skill name(s) or glob pattern(s) to exclude (takes precedence over --skill and --all)",
         },
         all: {
           type: "boolean",
@@ -101,7 +108,7 @@ export const addCommand = defineCommand(
         },
       })
       .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ args, flags, ctx, stdout, stderr }) => {
+      .action(async ({ args, flags, ctx, stdout, stderr, signal }) => {
         if (!flags.use && !flags.global) {
           const activationOnlyFlags = [
             flags.copy ? "--copy" : null,
@@ -146,8 +153,10 @@ export const addCommand = defineCommand(
         try {
           result = await addToVault(args.source, {
             skills: flags.skill,
+            exclude: flags.exclude,
             all: flags.all,
             allowUntrusted: flags["allow-untrusted"],
+            signal,
             pickSkills:
               flags.pick || (canGuide(flags) && !flags.all)
                 ? async (available) => {
@@ -156,7 +165,7 @@ export const addCommand = defineCommand(
                     const mode = flags.pick
                       ? "choose"
                       : await select({
-                          message: `${displayRepo(args.source)} has ${available.length} skills`,
+                          message: `${formatTerminalValue(displayRepo(args.source))} has ${available.length} skills`,
                           choices: [
                             {
                               label: `Add all ${available.length} skills`,
@@ -170,10 +179,10 @@ export const addCommand = defineCommand(
                     if (mode === "all") return "all";
 
                     return multifilter({
-                      message: `Select skills to add from ${args.source}`,
+                      message: `Select skills to add from ${formatTerminalValue(args.source)}`,
                       placeholder: "Type to filter, space to select, enter to confirm",
                       choices: available.map((s) => ({
-                        label: s.name,
+                        label: formatTerminalIdentifier(s.name),
                         value: s.name,
                         hint: truncateHint(s.description),
                       })),
@@ -190,18 +199,22 @@ export const addCommand = defineCommand(
 
         fetching?.stop("success", fetched);
 
+        throwIfAborted(signal);
+
         for (const warning of result.warnings) {
-          stderr(yellow(`warning: ${warning}`));
+          stderr(yellow(`warning: ${formatTerminalValue(warning)}`));
         }
 
         stdout(
-          `${green("Added")} ${plural(result.addedSkills.length, "skill")} from ${bold(displayRepo(result.repoKey))}`,
+          `${green("Added")} ${plural(result.addedSkills.length, "skill")} from ${bold(formatTerminalValue(displayRepo(result.repoKey)))}`,
         );
 
         stdout(
           formatRows(
             result.addedSkills.map((s) => [
-              s.hasScripts ? `${cyan(s.name)} ${yellow("scripts")}` : cyan(s.name),
+              s.hasScripts
+                ? `${cyan(formatTerminalIdentifier(s.name))} ${yellow("scripts")}`
+                : cyan(formatTerminalIdentifier(s.name)),
               s.description,
             ]),
           ),
@@ -210,10 +223,11 @@ export const addCommand = defineCommand(
         let activation: Awaited<ReturnType<typeof useTargets>> | undefined;
 
         if (flags.use || flags.global) {
-          const targets =
-            result.selection === "all" && !flags.skill?.length
-              ? [result.repoKey]
-              : result.addedSkills.map((s) => `${result.repoKey}#${s.name}`);
+          throwIfAborted(signal);
+
+          const targets = result.wholeRepoSelected
+            ? [result.repoKey]
+            : result.addedSkills.map((s) => `${result.repoKey}#${s.name}`);
 
           const packOpt: boolean | RouterStrategy | undefined = flags["pack-strategy"]
             ? flags["pack-strategy"]
@@ -233,16 +247,16 @@ export const addCommand = defineCommand(
           });
 
           for (const warning of activation.warnings) {
-            stderr(yellow(`warning: ${warning}`));
+            stderr(yellow(`warning: ${formatTerminalValue(warning)}`));
           }
 
           printActivation(activation, stdout);
-        } else if (!isJsonOutput(flags)) {
+        } else if (canGuide(flags) && isTerminalSafeArg(result.repoKey)) {
           const steps = await ctx.nextSteps;
 
           const scriptedSkill = result.addedSkills.find((s) => s.hasScripts);
 
-          if (scriptedSkill) {
+          if (scriptedSkill && isTerminalSafeArg(scriptedSkill.name)) {
             steps.add(
               inspectCommand,
               { args: { ref: `${result.repoKey}#${scriptedSkill.name}` } },
@@ -250,13 +264,13 @@ export const addCommand = defineCommand(
             );
           }
 
-          if (result.addedSkills.length > 1 && result.selection === "all") {
+          if (result.addedSkills.length > 1 && result.wholeRepoSelected) {
             steps.add(
               useCommand,
               { args: { targets: [result.repoKey] }, flags: { pack: true } },
               "Activate this repository in a project as a router pack",
             );
-          } else if (result.addedSkills[0]) {
+          } else if (result.addedSkills[0] && isTerminalSafeArg(result.addedSkills[0].name)) {
             steps.add(
               useCommand,
               { args: { targets: [`${result.repoKey}#${result.addedSkills[0].name}`] } },

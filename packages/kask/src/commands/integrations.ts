@@ -3,10 +3,11 @@ import { confirmation, nextSteps } from "@crustjs/extensions";
 import { MCP_CLIENTS, renderClaudeAddCommand, renderClientConfig } from "@crustjs/mcp";
 import { multiselect } from "@crustjs/prompts";
 import { bold, dim, green, table, yellow } from "@crustjs/style";
+import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { serveKaskMcpStdio } from "../mcp/index";
 import { runMigrate, type MigrateReport } from "../migrate/index";
 import { resolveMcpLaunch } from "../setup/mcp";
-import { canGuide, isJsonOutput } from "./interactive";
+import { canGuide, isTerminalSafeArg } from "./interactive";
 
 type MigrateChoice = "apply" | "clean-links";
 
@@ -21,7 +22,9 @@ function printMigrateReport(report: MigrateReport, writeLine: (line: string) => 
     writeLine(bold("Discovered legacy lockfiles:"));
 
     for (const lf of report.discoveredLockfiles) {
-      writeLine(`  - [${lf.format}] ${lf.path} (${lf.entries.length} entry/entries)`);
+      writeLine(
+        `  - [${sanitizeTerminalLine(lf.format)}] ${formatTerminalValue(lf.path)} (${lf.entries.length} entry/entries)`,
+      );
     }
   }
 
@@ -30,13 +33,17 @@ function printMigrateReport(report: MigrateReport, writeLine: (line: string) => 
   } else {
     writeLine("");
 
-    const rows = report.items.map((item) => [
-      item.name,
-      item.scope,
-      item.action,
-      item.destinationRepoKey ?? "-",
-      item.reason.length > 64 ? `${item.reason.slice(0, 61)}...` : item.reason,
-    ]);
+    const rows = report.items.map((item) => {
+      const cleanReason = formatTerminalValue(item.reason);
+
+      return [
+        formatTerminalValue(item.name),
+        item.scope,
+        item.action,
+        sanitizeTerminalLine(item.destinationRepoKey ?? "-"),
+        cleanReason.length > 64 ? `${cleanReason.slice(0, 61)}...` : cleanReason,
+      ];
+    });
 
     writeLine(table(["Skill", "Scope", "Action", "Destination", "Notes"], rows, { border: false }));
   }
@@ -82,7 +89,9 @@ function printMigrateReport(report: MigrateReport, writeLine: (line: string) => 
       for (const link of report.legacyLinks) {
         const tag = link.dangling ? yellow("dangling") : dim("global-link");
 
-        writeLine(`  - [${link.agent}] ${link.linkPath} -> ${link.target} (${tag})`);
+        writeLine(
+          `  - [${sanitizeTerminalLine(link.agent)}] ${formatTerminalValue(link.linkPath)} -> ${formatTerminalValue(link.target)} (${tag})`,
+        );
       }
     }
   }
@@ -246,7 +255,7 @@ export const migrateCommand = defineCommand(
 
         printMigrateReport(report, stdout);
 
-        if (!isJsonOutput(flags)) {
+        if (canGuide(flags) && (flags.project === undefined || isTerminalSafeArg(flags.project))) {
           const steps = await ctx.nextSteps;
 
           const baseFlags = {

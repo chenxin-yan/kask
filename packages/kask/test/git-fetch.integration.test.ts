@@ -10,6 +10,7 @@ import {
 } from "./sandbox.test-utils";
 
 const sandboxes: TestSandbox[] = [];
+const servers: Array<ReturnType<typeof Bun.serve>> = [];
 
 async function makeSandbox() {
   const sb = await createTestSandbox();
@@ -19,7 +20,39 @@ async function makeSandbox() {
   return sb;
 }
 
+function serveBareGitRepo(bareDir: string, repoPath: string) {
+  const requests: string[] = [];
+
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+
+      requests.push(pathname);
+
+      const prefix = `${repoPath}/`;
+
+      if (pathname.startsWith(prefix)) {
+        try {
+          return new Response(await readFile(join(bareDir, pathname.slice(prefix.length))));
+        } catch {
+          return new Response("not found", { status: 404 });
+        }
+      }
+
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  servers.push(server);
+
+  return { origin: `http://127.0.0.1:${server.port}`, requests };
+}
+
 afterEach(async () => {
+  for (const server of servers.splice(0)) await server.stop(true);
+
   while (sandboxes.length > 0) {
     const sb = sandboxes.pop();
 
@@ -453,5 +486,205 @@ describe("No-checkout Git object fetching & Hermes global adapter", () => {
 
     expect(guardedUnuse.exitCode).toBe(1);
     expect(guardedUnuse.stderr).toContain("OWNERSHIP_CONFLICT");
+  });
+
+  test("skips unchanged update, repairs corrupt trees, deduplicates restore/install, and handles auth/prototype/removed-git edge cases", async () => {
+    const sb = await makeSandbox();
+
+    const run = (argv: string[], opts?: Parameters<TestSandbox["runCli"]>[1]) =>
+      sb.runCli(argv, opts);
+
+    const runJson = async (argv: string[], opts?: Parameters<TestSandbox["runCli"]>[1]) =>
+      JSON.parse((await run([...argv, "--json"], opts)).stdout);
+
+    const fixture = await createBareGitSkillRepo(sb.root, "pack-opt", [
+      { path: "skills/alpha/SKILL.md", content: makeSkillMd("alpha", "Alpha v1", "# Alpha v1\n") },
+      { path: "skills/dist/beta/SKILL.md", content: makeSkillMd("beta", "Beta v1", "# Beta v1\n") },
+      {
+        path: "skills/constructor/SKILL.md",
+        content: makeSkillMd("constructor", "Ctor", "# Ctor\n"),
+      },
+    ]);
+
+    const { origin, requests } = serveBareGitRepo(fixture.bareDir, "/team/pack.git");
+    const packUrl = `${origin}/team/pack.git`;
+    const refHits = () => requests.filter((p) => p === "/team/pack.git/info/refs").length;
+
+    const addData = await runJson(["add", packUrl, "--all"]);
+
+    const repoKey = addData.repoKey as string;
+    const vaultPath = join(sb.kaskHome, "vault-lock.json");
+
+    requests.length = 0;
+
+    expect((await runJson(["update"])).updates).toEqual([]);
+
+    expect(requests.some((p) => p.includes("/objects/"))).toBe(false);
+
+    const added = addData.addedSkills as Array<{ name: string; treeDigest: string }>;
+    const alphaDig = added.find((s) => s.name === "alpha")!.treeDigest;
+    const alphaDir = join(sb.kaskHome, "store", "trees", alphaDig.replace(":", "-"));
+    const alphaMd = join(alphaDir, "SKILL.md");
+
+    await Promise.all([chmod(alphaDir, 0o755), chmod(alphaMd, 0o644)]);
+
+    await writeFile(alphaMd, "CORRUPT\n");
+
+    expect((await run(["update", repoKey, "--json"])).exitCode).toBe(0);
+
+    expect(await readFile(alphaMd, "utf8")).toContain("# Alpha v1");
+
+    const legacy = JSON.parse(await readFile(vaultPath, "utf8"));
+
+    const lRec = legacy.repos[repoKey];
+
+    delete lRec.discoveryVersion;
+
+    lRec.availableSkills = ["alpha", "constructor"];
+
+    delete lRec.skills.beta;
+
+    await writeFile(vaultPath, JSON.stringify(legacy));
+
+    expect((await runJson(["update", repoKey])).updates).toEqual([
+      expect.objectContaining({ skillName: "beta", change: "added" }),
+    ]);
+
+    const [proj, cleanProj, ctorProj] = await Promise.all([
+      sb.makeProject("pack-proj", { git: true }),
+      sb.makeProject("pack-clean", { git: true }),
+      sb.makeProject("ctor-proj"),
+    ]);
+
+    expect((await run(["use", repoKey, "--pack", "--project", proj])).exitCode).toBe(0);
+
+    await rm(join(sb.kaskHome, "store", "trees"), { recursive: true, force: true });
+
+    requests.length = 0;
+
+    expect((await runJson(["vault", "restore"])).restored).toHaveLength(3);
+
+    const restoreRefs = refHits();
+
+    expect(restoreRefs).toBeLessThanOrEqual(2);
+
+    await mkdir(join(cleanProj, ".agents"), { recursive: true });
+
+    await writeFile(
+      join(cleanProj, ".agents", "skills-lock.json"),
+      await readFile(join(proj, ".agents", "skills-lock.json"), "utf8"),
+    );
+
+    requests.length = 0;
+
+    const frozen = await runJson(["install", "--frozen", "--project", cleanProj], {
+      env: { KASK_HOME: join(sb.root, "empty-home") },
+    });
+
+    expect([frozen.fetchedTrees.length, refHits()]).toEqual([3, restoreRefs]);
+
+    expect((await run(["use", `${repoKey}#constructor`], { cwd: ctorProj })).exitCode).toBe(0);
+
+    await fixture.commitFiles(
+      [
+        { path: "skills/delta/SKILL.md", content: makeSkillMd("delta", "Delta", "# Delta\n") },
+        { path: "skills/alpha/SKILL.md", content: `<!-- c -->\n${makeSkillMd("alpha", "A2")}` },
+      ],
+      "add delta and update alpha",
+    );
+
+    expect((await run(["add", packUrl, "-s", "alpha", "--json"])).exitCode).toBe(0);
+
+    await fixture.removeFile("skills/constructor/SKILL.md", "drop constructor");
+
+    const upd = await runJson(["update", repoKey]);
+
+    expect(upd.updates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ skillName: "delta", change: "added" }),
+        expect.objectContaining({ skillName: "constructor", change: "removed" }),
+      ]),
+    );
+
+    expect((upd.warnings as string[]).some((w) => w.includes("leading blank lines"))).toBe(true);
+
+    expect(await runJson(["status"], { cwd: ctorProj })).toMatchObject({
+      entries: [expect.objectContaining({ publicName: "constructor", drift: "not-in-vault" })],
+    });
+
+    expect((await runJson(["doctor"], { cwd: ctorProj })).ok).toBe(true);
+
+    expect((await runJson(["upgrade"], { cwd: ctorProj })).changes).toEqual([]);
+
+    const authSrv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const { pathname, search } = new URL(req.url);
+
+        if (pathname.startsWith("/redir/pack.git/")) {
+          return Response.redirect(`${origin}/team/pack.git/${pathname.slice(16)}${search}`, 302);
+        }
+
+        return new Response("Repository not found.", {
+          status: 401,
+          headers: { "WWW-Authenticate": 'Basic realm="GitHub"' },
+        });
+      },
+    });
+
+    servers.push(authSrv);
+
+    const gitCfg = join(sb.root, "gh.gitconfig");
+
+    await writeFile(
+      gitCfg,
+      `[url "http://127.0.0.1:${authSrv.port}/"]\n  insteadOf = https://github.com/\n`,
+    );
+
+    const authFail = await run(["add", "https://github.com/missing-org/private-skills", "--json"], {
+      env: { GIT_CONFIG_GLOBAL: gitCfg, GITHUB_TOKEN: "ghp_bad" },
+    });
+
+    expect(authFail.stderr).toContain("private, renamed, or deleted");
+    expect(authFail.stderr).toContain("gh auth login");
+
+    const sshFail = await run(["add", "git@github.com:missing-org/private-skills.git", "--json"], {
+      env: { GIT_SSH_COMMAND: "sh -c 'echo Permission denied \\(publickey\\) >&2; exit 128'" },
+    });
+
+    expect(sshFail.stderr).toContain("check your SSH key");
+
+    await writeFile(
+      join(sb.kaskHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        trust: { mode: "strict", hosts: [`127.0.0.1:${authSrv.port}`], orgs: [], repos: [] },
+      }),
+    );
+
+    const redirUrl = `http://127.0.0.1:${authSrv.port}/redir/pack.git`;
+
+    requests.length = 0;
+
+    expect((await run(["add", redirUrl, "--json"])).exitCode).not.toBe(0);
+
+    expect(requests).toEqual([]);
+
+    expect((await run(["add", redirUrl, "--allow-untrusted", "--json"])).exitCode).toBe(0);
+
+    requests.length = 0;
+
+    expect((await run(["outdated", redirUrl, "--json"])).stdout).toContain('"status":"error"');
+
+    expect(requests).toEqual([]);
+
+    const { repoKey: rmKey } = await runJson(["add", fixture.workDir, "--all"]);
+
+    await rm(join(fixture.workDir, ".git"), { recursive: true, force: true });
+
+    expect((await run(["update", rmKey, "--json"])).exitCode).not.toBe(0);
+
+    expect(JSON.parse(await readFile(vaultPath, "utf8")).repos[rmKey].commitSha).not.toBe("local");
   });
 });

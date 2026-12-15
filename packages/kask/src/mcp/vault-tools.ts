@@ -2,6 +2,7 @@ import { declareOutput, defineCommand } from "@crustjs/core";
 import { resolveVaultRef } from "../core/addressing";
 import { KaskError } from "../core/errors";
 import { readProjectLock } from "../project/io";
+import { getOwn } from "../schemas";
 import { readVaultLock } from "../vault/catalog";
 import {
   activeSkillIds,
@@ -155,7 +156,7 @@ export function createVaultMcpTools(allowedRoots: ReadonlyArray<string>, env: Ru
             env,
           });
 
-          const repoRec = vault.repos[resolved.repoKey];
+          const repoRec = getOwn(vault.repos, resolved.repoKey);
 
           if (!repoRec) {
             throw new KaskError(
@@ -179,7 +180,7 @@ export function createVaultMcpTools(allowedRoots: ReadonlyArray<string>, env: Ru
             }
           }
 
-          const skill = repoRec.skills[skillName];
+          const skill = getOwn(repoRec.skills, skillName);
 
           if (!skill) {
             throw new KaskError(

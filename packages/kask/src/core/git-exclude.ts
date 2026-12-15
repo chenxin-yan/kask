@@ -5,6 +5,7 @@ import { x } from "tinyexec";
 import { writeTextFileAtomic } from "./fs";
 import { withFileLock } from "./lock";
 import { toPosixPath } from "./paths";
+import { trimChar, trimEndChar, trimStartChar } from "./text";
 
 const MARKER_START = "# >>> kask managed";
 const MARKER_END = "# <<< kask managed";
@@ -86,7 +87,7 @@ async function resolveGitExcludeInfo(projectDir: string) {
           : "";
 
         const isLinkedWorktree = Boolean(absGitDir && absCommonDir && absGitDir !== absCommonDir);
-        const showPrefix = rawPrefix ? toPosixPath(rawPrefix).replace(/^\/+|\/+$/g, "") : "";
+        const showPrefix = rawPrefix ? trimChar(toPosixPath(rawPrefix), "/") : "";
 
         const canonicalProject = await realpath(projectDir).catch(() => resolve(projectDir));
 
@@ -196,7 +197,7 @@ export async function syncGitInfoExclude(
     const normalizedPaths = [
       ...new Set(
         exactRelativePaths.map((p) => {
-          const clean = toPosixPath(p).replace(/^\/+/, "");
+          const clean = trimStartChar(toPosixPath(p), "/");
 
           return showPrefix ? `${showPrefix}/${clean}` : clean;
         }),
@@ -211,13 +212,13 @@ export async function syncGitInfoExclude(
     let next: string;
 
     if (span) {
-      const before = existing.slice(0, span.startIdx).replace(/\n+$/, "");
-      const after = existing.slice(span.endIdx).replace(/^\n+/, "");
+      const before = trimEndChar(existing.slice(0, span.startIdx), "\n");
+      const after = trimStartChar(existing.slice(span.endIdx), "\n");
       const parts = [before, block, after].filter((p) => p.length > 0);
 
       next = parts.length > 0 ? `${parts.join("\n\n")}\n` : "";
     } else if (block) {
-      const trimmed = existing.replace(/\n+$/, "");
+      const trimmed = trimEndChar(existing, "\n");
 
       next = trimmed.length > 0 ? `${trimmed}\n\n${block}\n` : `${block}\n`;
     } else {

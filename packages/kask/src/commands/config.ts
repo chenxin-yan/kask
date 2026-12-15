@@ -7,12 +7,14 @@ import { getAgentCapability, resolveAgentGlobalSkillsDir } from "../agents/capab
 import { inspectAgents } from "../agents/detect";
 import { readConfig, updateConfig } from "../core/config";
 import { KaskError } from "../core/errors";
+import { formatTerminalIdentifier } from "../core/text";
+import { getOwn } from "../schemas";
 import { readVaultLock } from "../vault/catalog";
 import { useCommand } from "./activate";
 import {
   buildVaultTargetChoices,
   canGuide,
-  isJsonOutput,
+  isTerminalSafeArg,
   promptVaultTargetPick,
   truncateHint,
 } from "./interactive";
@@ -301,7 +303,10 @@ const presetListCommand = defineCommand(
         return { presets: {} };
       }
 
-      const rows = entries.map(([name, refs]) => [`@${name}`, refs.join(", ")]);
+      const rows = entries.map(([name, refs]) => [
+        `@${formatTerminalIdentifier(name)}`,
+        refs.map(formatTerminalIdentifier).join(", "),
+      ]);
 
       stdout(table(["Preset", "Targets"], rows, { border: false }));
 
@@ -363,11 +368,11 @@ const presetSetCommand = defineCommand(
             );
           }
 
-          const existingTargets = config.presets[name] ?? [];
+          const existingTargets = getOwn(config.presets, name) ?? [];
           const choiceValues = new Set(choices.map((c) => c.value));
 
           rawTargets = await promptVaultTargetPick({
-            message: `Select vault skills or repositories for @${name}`,
+            message: `Select vault skills or repositories for @${formatTerminalIdentifier(name)}`,
             placeholder: "Type to filter vault skills...",
             choices,
             defaultValues: existingTargets.filter((t) => choiceValues.has(t)),
@@ -384,9 +389,13 @@ const presetSetCommand = defineCommand(
           },
         }));
 
-        stdout(`${green("Saved")} preset ${cyan(`@${name}`)}: ${targets.join(", ")}`);
+        const safeName = formatTerminalIdentifier(name);
 
-        if (!isJsonOutput(flags)) {
+        stdout(
+          `${green("Saved")} preset ${cyan(`@${safeName}`)}: ${targets.map(formatTerminalIdentifier).join(", ")}`,
+        );
+
+        if (canGuide(flags) && isTerminalSafeArg(name)) {
           const steps = await ctx.nextSteps;
 
           steps.add(
@@ -441,21 +450,21 @@ const presetRemoveCommand = defineCommand(
           name = await select({
             message: "Select a preset to remove",
             choices: entries.map(([presetName, refs]) => ({
-              label: `@${presetName}`,
+              label: `@${formatTerminalIdentifier(presetName)}`,
               value: presetName,
               hint: truncateHint(refs.join(", ")),
             })),
           });
         }
 
-        if (!config.presets[name]) {
+        if (!getOwn(config.presets, name)) {
           throw new KaskError("NOT_FOUND", `Preset "@${name}" does not exist.`);
         }
 
         if (canGuide(flags)) {
           const ask = await ctx.confirm;
 
-          await ask(`Remove preset @${name}?`);
+          await ask(`Remove preset @${formatTerminalIdentifier(name)}?`);
         }
 
         const removedName = name;
@@ -468,7 +477,7 @@ const presetRemoveCommand = defineCommand(
           return { ...curr, presets: nextPresets };
         });
 
-        stdout(`${green("Removed")} preset ${cyan(`@${removedName}`)}.`);
+        stdout(`${green("Removed")} preset ${cyan(`@${formatTerminalIdentifier(removedName)}`)}.`);
 
         return { removed: removedName };
       }),

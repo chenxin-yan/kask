@@ -1,6 +1,7 @@
 import { declareOutput, defineCommand, defineContext, defineExtension } from "@crustjs/core";
 import { bold, dim, green, red, yellow } from "@crustjs/style";
 import { KaskError } from "../core/errors";
+import { formatTerminalValue } from "../core/text";
 import {
   parseIntervalSeconds,
   runVaultAutoLoop,
@@ -36,11 +37,13 @@ function printAutoPass(
   const stamp = dim(`[pass ${pass.pass} · ${pass.checkedAt}]`);
 
   for (const warning of pass.warnings) {
-    writeErr(yellow(`warning: ${warning}`));
+    writeErr(yellow(`warning: ${formatTerminalValue(warning)}`));
   }
 
   for (const err of pass.errors) {
-    writeErr(`${stamp} ${red("error")} ${bold(displayRepo(err.repoKey))}: ${err.error}`);
+    writeErr(
+      `${stamp} ${red("error")} ${bold(formatTerminalValue(displayRepo(err.repoKey)))}: ${formatTerminalValue(err.error)}`,
+    );
   }
 
   if (pass.repos.length === 0) {
@@ -64,7 +67,7 @@ function printAutoPass(
       const target = repo.latestSha ? ` -> ${shortCommit(repo.latestSha)}` : "";
 
       writeOut(
-        `${stamp} ${yellow("update available")} ${bold(displayRepo(repo.repoKey))} ${dim(`${repo.currentShas.map(shortCommit).join(", ")}${target}`)}`,
+        `${stamp} ${yellow("update available")} ${bold(formatTerminalValue(displayRepo(repo.repoKey)))} ${dim(`${repo.currentShas.map(shortCommit).join(", ")}${target}`)}`,
       );
     }
 

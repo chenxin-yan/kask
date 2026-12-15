@@ -1,11 +1,13 @@
 import { isDotGitSegment } from "../../core/digest";
 import { KaskError } from "../../core/errors";
+import { trimEndChar } from "../../core/text";
 
 export const MAX_DISCOVERY_DEPTH = 5;
+export const DISCOVERY_VERSION = 2;
 
-const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".crust", "dist", "target", "__pycache__"]);
-
-const SKIP_SKILL_SUBDIRS = new Set(["references", "scripts", "assets"]);
+const ALWAYS_SKIP_DIRS = new Set([".git", "node_modules", ".crust", "__pycache__"]);
+const ROOT_BUILD_SKIP_DIRS = new Set(["dist", "target"]);
+const SKILL_INTERNAL_SUBDIRS = new Set(["references", "scripts", "assets"]);
 
 const MAX_LS_TREE_ENTRIES = 500_000;
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -28,16 +30,62 @@ export interface GitTreeEntry {
   path: string;
 }
 
-export function isSkippedDiscoverySegment(segment: string) {
-  return (
-    SKIP_SCAN_DIRS.has(segment) || segment.startsWith(".kask") || SKIP_SKILL_SUBDIRS.has(segment)
-  );
+function isAlwaysSkippedSegment(segment: string) {
+  return ALWAYS_SKIP_DIRS.has(segment) || segment.startsWith(".kask");
 }
 
-function isDiscoverableSkillDir(dirSegments: ReadonlyArray<string>) {
+export function isRootSkillsContainer(rootName: string | undefined, hasNestedSkillsDir: boolean) {
+  return Boolean(rootName && rootName.toLowerCase() === "skills" && !hasNestedSkillsDir);
+}
+
+export function shouldSkipDiscoveryChild(
+  segment: string,
+  context: { insideSkillsContainer: boolean; parentHasSkillMd: boolean },
+) {
+  if (isAlwaysSkippedSegment(segment)) return true;
+
+  if (context.parentHasSkillMd && SKILL_INTERNAL_SUBDIRS.has(segment)) return true;
+
+  if (!context.insideSkillsContainer && ROOT_BUILD_SKIP_DIRS.has(segment)) return true;
+
+  return false;
+}
+
+function isDiscoverableSkillDir(
+  dirSegments: ReadonlyArray<string>,
+  rootIsSkillsContainer: boolean,
+) {
   if (dirSegments.length > MAX_DISCOVERY_DEPTH) return false;
 
-  return dirSegments.every((segment) => !isSkippedDiscoverySegment(segment));
+  let insideSkillsContainer = rootIsSkillsContainer;
+
+  for (const segment of dirSegments) {
+    if (shouldSkipDiscoveryChild(segment, { insideSkillsContainer, parentHasSkillMd: false })) {
+      return false;
+    }
+
+    if (segment.toLowerCase() === "skills") {
+      insideSkillsContainer = true;
+    }
+  }
+
+  return true;
+}
+
+function hasTopLevelSkillsDir(entries: ReadonlyArray<RawGitTreeEntry>) {
+  for (const entry of entries) {
+    const decoded = decodeUtf8OrNull(entry.rawPath);
+
+    if (decoded === null) continue;
+
+    const slashIndex = decoded.indexOf("/");
+
+    if (slashIndex > 0 && decoded.slice(0, slashIndex).toLowerCase() === "skills") {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function decodeUtf8Strict(bytes: Uint8Array, label: string) {
@@ -189,6 +237,7 @@ function hasSkillDirAncestor(path: string, skillDirs: ReadonlySet<string>) {
 export function selectRelevantTreeEntries(
   entries: ReadonlyArray<RawGitTreeEntry>,
   hasExplicitPaths: boolean,
+  rootName?: string,
 ) {
   const finalizeAll = (list: ReadonlyArray<RawGitTreeEntry>) => {
     const out: GitTreeEntry[] = [];
@@ -203,6 +252,11 @@ export function selectRelevantTreeEntries(
   };
 
   if (hasExplicitPaths) return finalizeAll(entries);
+
+  const hasNestedSkillsDir =
+    rootName?.toLowerCase() === "skills" ? hasTopLevelSkillsDir(entries) : false;
+
+  const rootIsSkillsContainer = isRootSkillsContainer(rootName, hasNestedSkillsDir);
 
   let hasRootSkill = false;
   const skillDirs = new Set<string>();
@@ -225,7 +279,7 @@ export function selectRelevantTreeEntries(
     const dirPath = decoded.slice(0, -"/SKILL.md".length);
     const dirSegments = dirPath.split("/");
 
-    if (dirSegments.length > 0 && isDiscoverableSkillDir(dirSegments)) {
+    if (dirSegments.length > 0 && isDiscoverableSkillDir(dirSegments, rootIsSkillsContainer)) {
       skillDirs.add(dirPath);
     }
   }
@@ -310,4 +364,28 @@ export function assertNoPathCollisions(entries: ReadonlyArray<GitTreeEntry>) {
       );
     }
   }
+}
+
+export function filterEntriesByExplicitPaths(
+  entries: ReadonlyArray<RawGitTreeEntry>,
+  explicitPaths: ReadonlyArray<string>,
+) {
+  const wanted = new Set(
+    explicitPaths
+      .map((p) => trimEndChar(p, "/"))
+      .filter(Boolean)
+      .map((p) => Buffer.from(p, "utf8").toString("latin1")),
+  );
+
+  return entries.filter((entry) => {
+    const rawKey = entry.rawPath.toString("latin1");
+
+    if (wanted.has(rawKey)) return true;
+
+    for (let slash = rawKey.indexOf("/"); slash !== -1; slash = rawKey.indexOf("/", slash + 1)) {
+      if (wanted.has(rawKey.slice(0, slash))) return true;
+    }
+
+    return false;
+  });
 }

@@ -40,6 +40,7 @@ export interface SpecValidationResult {
   valid: boolean;
   errors: string[];
   warnings: string[];
+  frontmatterWarnings: string[];
   parsed?: ParsedSkill;
   hasScripts: boolean;
 }

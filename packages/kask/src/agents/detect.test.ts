@@ -196,4 +196,76 @@ describe("expanded harness catalog detection and adapters", () => {
       "hermes",
     ]);
   });
+
+  test("detects antigravity and hermes across layouts, ignores empty/Gemini-only dirs, and links globally only", async () => {
+    const mkEnv = async () => {
+      const root = await mkdtemp(join(tmpdir(), "kask-ag-"));
+
+      tempRoots.push(root);
+
+      const home = join(root, "home");
+
+      return { root, home, env: { HOME: home, KASK_HOME: join(root, "kask-home"), PATH: "" } };
+    };
+
+    const detected = async (env: Record<string, string>) => {
+      const cfg = await readConfig(env);
+
+      const list = await inspectAgents(cfg, env);
+
+      return { cfg, ids: list.filter((i) => i.detected).map((i) => i.capability.id) };
+    };
+
+    const cases = [
+      [".gemini/config/skills", true, "antigravity"],
+      [".gemini/config/config.json", false, "antigravity"],
+      [".gemini/antigravity-cli/settings.json", false, "antigravity"],
+      [".gemini/antigravity/mcp_config.json", false, "antigravity"],
+      [".hermes/skills", true, "hermes"],
+    ] as const;
+
+    for (const [rel, isDir, expected] of cases) {
+      const { home, env } = await mkEnv();
+
+      const target = join(home, rel);
+
+      await mkdir(isDir ? target : join(target, ".."), { recursive: true });
+
+      if (!isDir) await writeFile(target, "{}\n");
+
+      const { cfg, ids } = await detected(env);
+
+      const [projA, globA] = await Promise.all([
+        resolveActiveAdapters(cfg, false, env),
+        resolveActiveAdapters(cfg, true, env),
+      ]);
+
+      expect(ids).toEqual([expected]);
+      expect(projA.map((a) => a.id)).toEqual([]);
+      expect(globA.map((a) => a.id)).toEqual([expected]);
+    }
+
+    const [ide, gem] = await Promise.all([mkEnv(), mkEnv()]);
+
+    const bin = join(ide.root, "bin");
+
+    await Promise.all([
+      mkdir(join(ide.home, ".gemini", "antigravity-ide"), { recursive: true }),
+      mkdir(bin, { recursive: true }),
+      mkdir(join(gem.home, ".gemini", "skills"), { recursive: true }),
+    ]);
+
+    await Promise.all([
+      writeFile(join(bin, "antigravity"), "#!/bin/sh\nexit 0\n"),
+      writeFile(join(gem.home, ".gemini", "settings.json"), "{}\n"),
+    ]);
+
+    await chmod(join(bin, "antigravity"), 0o755);
+
+    expect((await detected(ide.env)).ids).toEqual([]);
+
+    expect((await detected({ ...ide.env, PATH: bin })).ids).toEqual(["antigravity"]);
+
+    expect((await detected(gem.env)).ids).toEqual(["gemini-cli"]);
+  });
 });

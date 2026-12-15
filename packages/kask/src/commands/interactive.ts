@@ -1,4 +1,6 @@
 import { canPrompt, multifilter, select } from "@crustjs/prompts";
+import { formatTerminalIdentifier, formatTerminalValue, sanitizeTerminalLine } from "../core/text";
+import { getOwn } from "../schemas";
 import type { KaskConfig, RouterStrategy, VaultLock } from "../types";
 
 export function isJsonOutput(flags: object) {
@@ -9,8 +11,12 @@ export function canGuide(flags: object) {
   return !isJsonOutput(flags) && canPrompt();
 }
 
+export function isTerminalSafeArg(value: string) {
+  return formatTerminalValue(value) === value;
+}
+
 export function truncateHint(text: string, maxLength = 72) {
-  const singleLine = text.replace(/\s+/g, " ").trim();
+  const singleLine = sanitizeTerminalLine(text);
 
   if (singleLine.length <= maxLength) return singleLine;
 
@@ -33,7 +39,7 @@ export function buildVaultTargetChoices(
       a.localeCompare(b),
     )) {
       choices.push({
-        label: `@${presetName}`,
+        label: `@${formatTerminalIdentifier(presetName)}`,
         value: `@${presetName}`,
         hint: `preset (${refs.length} target${refs.length === 1 ? "" : "s"})`,
       });
@@ -54,14 +60,14 @@ export function buildVaultTargetChoices(
         : `repo (${skillNames.length} skills)`;
 
       choices.push({
-        label: `${prefix}${repoKey}`,
+        label: `${prefix}${formatTerminalIdentifier(repoKey)}`,
         value: repoKey,
         hint: `${activeTag}${repoHint}`,
       });
     }
 
     for (const skillName of skillNames) {
-      const skill = repoRec.skills[skillName];
+      const skill = getOwn(repoRec.skills, skillName);
 
       if (!skill) continue;
 
@@ -69,7 +75,7 @@ export function buildVaultTargetChoices(
       const activeTag = options?.activeIds?.has(id) ? "active · " : "";
 
       choices.push({
-        label: id,
+        label: formatTerminalIdentifier(id),
         value: id,
         hint: `${activeTag}${truncateHint(skill.description, 60)}`,
       });
@@ -87,7 +93,7 @@ export async function promptWholeRepoActivationMode(
   const selectedMultiSkillRepos = selectedTargets.filter((target) => {
     if (target.startsWith("@") || target.includes("#")) return false;
 
-    const repoRec = vault.repos[target];
+    const repoRec = getOwn(vault.repos, target);
 
     return repoRec !== undefined && Object.keys(repoRec.skills).length > 1;
   });
@@ -118,7 +124,7 @@ export async function promptWholeRepoActivationMode(
   }
 
   const allHaveUpstreamRouter = selectedMultiSkillRepos.every((repoKey) =>
-    Boolean(vault.repos[repoKey]?.detectedRouter),
+    Boolean(getOwn(vault.repos, repoKey)?.detectedRouter),
   );
 
   if (!allHaveUpstreamRouter) {

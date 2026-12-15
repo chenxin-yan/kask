@@ -3,6 +3,7 @@ import { spinner } from "@crustjs/progress";
 import { bold, cyan, dim, green, padEnd, stringWidth, yellow } from "@crustjs/style";
 import { AGENT_CAPABILITIES } from "../agents/capabilities";
 import { getHomeDir } from "../core/paths";
+import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { canGuide } from "./interactive";
 import type { useTargets } from "../project/use";
 import type { VaultSkillUpdateDiff } from "../vault/maintain";
@@ -21,7 +22,7 @@ function isInside(path: string, root: string) {
 }
 
 function truncate(text: string, width: number) {
-  const singleLine = text.replace(/\s+/g, " ").trim();
+  const singleLine = sanitizeTerminalLine(text);
 
   if (stringWidth(singleLine) <= width) return singleLine;
 
@@ -88,14 +89,40 @@ export function shortCommit(commit: string) {
   return commit.replace(/^sha256:/, "").slice(0, 7);
 }
 
+export function printFileDiff(
+  fileDiff: {
+    readonly added: ReadonlyArray<string>;
+    readonly modified: ReadonlyArray<string>;
+    readonly removed: ReadonlyArray<string>;
+  },
+  writeLine: (line: string) => void,
+) {
+  for (const f of fileDiff.added) {
+    writeLine(`    ${green("+")} ${formatTerminalValue(f)}`);
+  }
+
+  for (const f of fileDiff.modified) {
+    writeLine(`    ${cyan("~")} ${formatTerminalValue(f)}`);
+  }
+
+  for (const f of fileDiff.removed) {
+    writeLine(`    ${yellow("-")} ${formatTerminalValue(f)}`);
+  }
+}
+
 export function printVaultUpdateDiff(
   update: VaultSkillUpdateDiff,
   writeLine: (line: string) => void,
   options?: { prefix?: string; fullRepoKey?: boolean },
 ) {
   const prefix = options?.prefix ?? "";
-  const repoLabel = options?.fullRepoKey ? update.repoKey : displayRepo(update.repoKey);
-  const label = `${repoLabel}#${update.skillName}`;
+
+  const repoLabel = sanitizeTerminalLine(
+    options?.fullRepoKey ? update.repoKey : displayRepo(update.repoKey),
+  );
+
+  const skillLabel = sanitizeTerminalLine(update.skillName);
+  const label = `${repoLabel}#${skillLabel}`;
 
   if (update.change === "added") {
     writeLine(
@@ -116,11 +143,7 @@ export function printVaultUpdateDiff(
   );
 
   if (update.fileDiff) {
-    for (const f of update.fileDiff.added) writeLine(`    ${green("+")} ${f}`);
-
-    for (const f of update.fileDiff.modified) writeLine(`    ${cyan("~")} ${f}`);
-
-    for (const f of update.fileDiff.removed) writeLine(`    ${yellow("-")} ${f}`);
+    printFileDiff(update.fileDiff, writeLine);
   }
 }
 
@@ -135,11 +158,15 @@ export function plural(count: number, singular: string, pluralForm = `${singular
 export function startSpinner(flags: object, message: string) {
   if (!canGuide(flags) || !process.stderr.isTTY) return undefined;
 
-  const handle = spinner({ message });
+  const handle = spinner({ message: formatTerminalValue(message) });
 
   handle.start();
 
-  return handle;
+  return {
+    stop(status: "success" | "error", doneMessage?: string) {
+      handle.stop(status, doneMessage === undefined ? undefined : formatTerminalValue(doneMessage));
+    },
+  };
 }
 
 export async function withSpinner<T>(
@@ -174,12 +201,13 @@ export function printActivation(
   const dirs = new Set(result.activated.map((item) => dirname(item.path)));
   const [onlyDir] = dirs;
 
-  const location =
+  const location = formatTerminalValue(
     dirs.size === 1 && onlyDir
       ? displayPath(onlyDir)
       : result.global
         ? "~/.agents/skills"
-        : displayPath(result.scopeRoot);
+        : displayPath(result.scopeRoot),
+  );
 
   const packs = result.activated.filter((item) => item.mode === "router").length;
   const skills = result.activated.length - packs;
@@ -194,14 +222,17 @@ export function printActivation(
   writeLine(
     formatRows(
       result.activated.map((item) => {
+        const publicName = sanitizeTerminalLine(item.publicName);
+        const promotedMembers = item.promotedMembers?.map(sanitizeTerminalLine);
+
         const details = [
           item.mode === "router" ? "router pack" : item.mode === "manual" ? "manual only" : "",
           item.delivery === "copy" ? "copied" : "",
-          mainPicker ? `${mainPicker}${item.publicName}` : "",
-          item.promotedMembers?.length ? `promotes ${item.promotedMembers.join(", ")}` : "",
+          mainPicker ? `${mainPicker}${publicName}` : "",
+          promotedMembers?.length ? `promotes ${promotedMembers.join(", ")}` : "",
         ].filter(Boolean);
 
-        return [cyan(item.publicName), details.join(" · ")];
+        return [cyan(publicName), details.join(" · ")];
       }),
     ),
   );

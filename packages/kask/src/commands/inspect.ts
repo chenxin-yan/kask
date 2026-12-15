@@ -1,12 +1,13 @@
 import { declareOutput, defineCommand } from "@crustjs/core";
 import { nextSteps } from "@crustjs/extensions";
 import { bold, cyan, dim, green, red, table, yellow } from "@crustjs/style";
+import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { runDoctor } from "../project/doctor";
 import { getProjectStatus } from "../project/status";
 import { installFromLockfile } from "../project/sync";
 import { upgradeCommand, useCommand } from "./activate";
 import { searchCommand } from "./browse";
-import { isJsonOutput } from "./interactive";
+import { canGuide, isTerminalSafeArg } from "./interactive";
 import { agentName, displayRepo, homePath, plural, withSpinner } from "./output";
 
 export const installCommand = defineCommand(
@@ -39,7 +40,7 @@ export const installCommand = defineCommand(
         },
       })
       .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ flags, stdout, stderr }) => {
+      .action(async ({ flags, stdout, stderr, signal }) => {
         const result = await withSpinner(
           flags,
           { running: "Restoring skills from lockfile", done: "Restored skills from lockfile" },
@@ -49,11 +50,12 @@ export const installCommand = defineCommand(
               global: flags.global,
               frozen: flags.frozen,
               force: flags.force,
+              signal,
             }),
         );
 
         for (const warning of result.warnings) {
-          stderr(yellow(`warning: ${warning}`));
+          stderr(yellow(`warning: ${formatTerminalValue(warning)}`));
         }
 
         stdout(
@@ -98,7 +100,7 @@ export const statusCommand = defineCommand(
         stdout(
           report.global
             ? `${bold("Global")} ${dim("~/.agents/skills")}`
-            : `${bold("Project")} ${dim(homePath(report.scopeRoot))}`,
+            : `${bold("Project")} ${dim(formatTerminalValue(homePath(report.scopeRoot)))}`,
         );
 
         if (report.adapters.length > 0) {
@@ -109,7 +111,7 @@ export const statusCommand = defineCommand(
           stdout(dim("No kask-managed skills yet."));
         } else {
           const rows = report.entries.map((e) => [
-            cyan(e.publicName),
+            cyan(sanitizeTerminalLine(e.publicName)),
             [
               e.kind === "pack" ? "router pack" : e.kind,
               e.mode === "manual" ? "manual only" : "",
@@ -126,7 +128,7 @@ export const statusCommand = defineCommand(
               ? dim(
                   `${plural(e.members.length, "skill")}, ${e.members.filter((m) => m.promoted).length} promoted`,
                 )
-              : dim(displayRepo(e.id)),
+              : dim(sanitizeTerminalLine(displayRepo(e.id))),
           ]);
 
           stdout("");
@@ -142,19 +144,21 @@ export const statusCommand = defineCommand(
           for (const ext of report.external) {
             const detail =
               ext.kind === "symlink"
-                ? `symlink -> ${ext.target}${ext.dangling ? " (dangling)" : ""}`
+                ? `symlink -> ${formatTerminalValue(ext.target ?? "")}${ext.dangling ? " (dangling)" : ""}`
                 : "directory";
 
-            stdout(`  - ${ext.name} (${dim(detail)})`);
+            stdout(`  - ${formatTerminalValue(ext.name)} (${dim(detail)})`);
           }
         }
 
-        if (!isJsonOutput(flags)) {
+        if (canGuide(flags)) {
           const steps = await ctx.nextSteps;
+
+          const projectSafe = flags.project === undefined || isTerminalSafeArg(flags.project);
 
           const hasBehind = report.entries.some((e) => e.drift === "behind-vault");
 
-          if (hasBehind) {
+          if (hasBehind && projectSafe) {
             steps.add(
               upgradeCommand,
               {
@@ -169,11 +173,13 @@ export const statusCommand = defineCommand(
           } else if (report.entries.length === 0 && !flags.global) {
             steps.add(searchCommand, undefined, "Search the local vault for relevant skills");
 
-            steps.add(
-              useCommand,
-              flags.project ? { flags: { project: flags.project } } : undefined,
-              "Pick vault skills interactively",
-            );
+            if (projectSafe) {
+              steps.add(
+                useCommand,
+                flags.project ? { flags: { project: flags.project } } : undefined,
+                "Pick vault skills interactively",
+              );
+            }
           }
         }
 
@@ -219,7 +225,7 @@ export const doctorCommand = defineCommand(
                 ? red(`[error:${issue.category}]`)
                 : yellow(`[warn:${issue.category}]`);
 
-            stdout(`${tag} ${issue.message}`);
+            stdout(`${tag} ${formatTerminalValue(issue.message)}`);
           }
 
           stdout(
@@ -230,7 +236,10 @@ export const doctorCommand = defineCommand(
         }
 
         if (!report.ok) {
-          if (!isJsonOutput(flags)) {
+          if (
+            canGuide(flags) &&
+            (flags.project === undefined || isTerminalSafeArg(flags.project))
+          ) {
             const steps = await ctx.nextSteps;
 
             const scopeFlags = {

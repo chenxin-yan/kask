@@ -119,7 +119,10 @@ export async function runVaultAutoPass(options: {
   const env = options.env ?? process.env;
   const checkedAt = new Date().toISOString();
 
-  const repos = await checkVaultUpdates(options.repoFilter, env, { signal: options.signal });
+  const repos = await checkVaultUpdates(options.repoFilter, env, {
+    signal: options.signal,
+    ...(options.apply && options.allowUntrusted ? { allowUntrusted: true } : {}),
+  });
 
   const updates: VaultSkillUpdateDiff[] = [];
   const warnings: string[] = [];

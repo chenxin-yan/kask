@@ -388,6 +388,10 @@ describe("Canonical addressing", () => {
       kind: "repo",
       repoKey: httpsKey,
     });
+
+    expect(() => resolveVaultRef("constructor", bothVault)).toThrow(/was not found/);
+
+    expect(() => resolveVaultRef(`${httpsKey}#constructor`, bothVault)).toThrow(/is not installed/);
   });
 
   test("keeps repository URLs as git and rejects refs or unsafe paths on well-known sources", () => {
@@ -406,6 +410,19 @@ describe("Canonical addressing", () => {
     expect(() => parseAddress("https://example.com/repo.git")).toThrow(
       /must contain at least owner\/repo/,
     );
+
+    expect(parseAddress("https://github.com///acme/skills///")).toMatchObject({
+      kind: "git",
+      repoKey: "github.com/acme/skills",
+      owner: "acme",
+      repo: "skills",
+    });
+
+    expect(parseAddress("https://example.com///docs///")).toMatchObject({
+      kind: "well-known",
+      repoKey: "example.com/docs/.well-known/agent-skills",
+      locator: "https://example.com/docs",
+    });
 
     expect(() => parseAddress("https://example.com/.well-known/agent-skills@v1")).toThrow(
       /Cannot pin ref/,

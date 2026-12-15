@@ -2,24 +2,50 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KaskError, throwIfAborted } from "../../core/errors";
-import { putTree } from "../../core/store";
 import { assertSafeGitRef, buildGitArgsWithAuth, execQuiet, looksLikeCommitSha } from "./exec";
 import { extractGitTreeFromBareRepo } from "./objects";
-import {
-  assertSafeSourcePath,
-  assertValidPinnedLocator,
-  assertWellKnownArtifactTrusted,
-  isGitRepositoryPath,
-  resolveContainedSkillDir,
-} from "../pinned";
-import {
-  checkWellKnownUpstream,
-  fetchPinnedWellKnownTree,
-  parseWellKnownLocator,
-} from "../site-pins";
+import { assertValidPinnedLocator, isGitRepositoryPath } from "../pinned";
+import { checkWellKnownUpstream } from "../site-pins";
+import { DISCOVERY_VERSION } from "./tree";
 import type { KaskConfig, RuntimeEnv, VaultRepoRecord } from "../../types";
 
 type BareGitRunner = (args: ReadonlyArray<string>) => ReturnType<typeof execQuiet>;
+
+const GITHUB_REMOTE_RE =
+  /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?:\/|:))/i;
+
+const GITHUB_ACCESS_ERROR_RE =
+  /repository not found|authentication failed|could not read username|terminal prompts disabled|permission denied \(publickey\)/i;
+
+function formatFetchErrorSuffix(locator: string, lastErr: string) {
+  if (!lastErr || !GITHUB_REMOTE_RE.test(locator) || !GITHUB_ACCESS_ERROR_RE.test(lastErr)) {
+    return "";
+  }
+
+  const sep = /[.!?]$/.test(lastErr) ? " " : ". ";
+
+  const auth = locator.toLowerCase().startsWith("https://")
+    ? "authenticate with `gh auth login` or `GITHUB_TOKEN`"
+    : "check your SSH key or retry with an HTTPS URL and `gh auth login` / `GITHUB_TOKEN`";
+
+  return `${sep}The repository may be private, renamed, or deleted — check the URL or ${auth}.`;
+}
+
+async function buildGitArgs(
+  locator: string,
+  env: RuntimeEnv,
+  options?: {
+    hooksDir?: string;
+    config?: KaskConfig | undefined;
+    signal?: AbortSignal | undefined;
+  },
+) {
+  const res = await buildGitArgsWithAuth(locator, env, options?.hooksDir, options?.signal);
+
+  return options?.config?.trust.mode === "strict"
+    ? { prefixArgs: ["-c", "http.followRedirects=false", ...res.prefixArgs], gitEnv: res.gitEnv }
+    : res;
+}
 
 async function resolveCommit(bareGit: BareGitRunner, candidates: ReadonlyArray<string>) {
   for (const rev of candidates) {
@@ -95,7 +121,7 @@ async function fetchCommitIntoBareRepo(
 
     throw new KaskError(
       "FETCH_FAILED",
-      `Failed to fetch commit "${ref}" from "${locator}": ${lastErr || "commit not found"}`,
+      `Failed to fetch commit "${ref}" from "${locator}": ${lastErr || "commit not found"}${formatFetchErrorSuffix(locator, lastErr)}`,
       { details: { locator, ref } },
     );
   }
@@ -132,7 +158,7 @@ async function fetchCommitIntoBareRepo(
 
     throw new KaskError(
       "FETCH_FAILED",
-      `Failed to fetch "${locator}" at ref "${ref}": ${lastErr || "ref not found"}`,
+      `Failed to fetch "${locator}" at ref "${ref}": ${lastErr || "ref not found"}${formatFetchErrorSuffix(locator, lastErr)}`,
       { details: { locator, ref } },
     );
   }
@@ -170,7 +196,7 @@ async function fetchCommitIntoBareRepo(
 
   throw new KaskError(
     "FETCH_FAILED",
-    `Failed to fetch "${locator}": ${lastErr || "could not resolve HEAD commit"}`,
+    `Failed to fetch "${locator}": ${lastErr || "could not resolve HEAD commit"}${formatFetchErrorSuffix(locator, lastErr)}`,
     { details: { locator } },
   );
 }
@@ -181,6 +207,7 @@ export async function fetchGitRepoToTemp(
   sparsePaths: string[] | undefined,
   env: RuntimeEnv,
   signal?: AbortSignal,
+  options?: { rootName?: string | undefined; config?: KaskConfig | undefined },
 ) {
   if (ref !== undefined) {
     assertSafeGitRef(ref);
@@ -199,7 +226,11 @@ export async function fetchGitRepoToTemp(
   try {
     await mkdir(emptyDir, { recursive: true });
 
-    const { prefixArgs, gitEnv } = await buildGitArgsWithAuth(locator, env, emptyDir, signal);
+    const { prefixArgs, gitEnv } = await buildGitArgs(locator, env, {
+      hooksDir: emptyDir,
+      config: options?.config,
+      signal,
+    });
 
     const bareGit: BareGitRunner = (args) =>
       execQuiet(["git", ...prefixArgs, "--git-dir", bareRepoDir, ...args], { env: gitEnv, signal });
@@ -231,6 +262,7 @@ export async function fetchGitRepoToTemp(
 
     await extractGitTreeFromBareRepo(bareRepoDir, commitSha, extractDir, {
       sparsePaths,
+      rootName: options?.rootName,
       prefixArgs,
       gitEnv,
       signal,
@@ -244,91 +276,33 @@ export async function fetchGitRepoToTemp(
   }
 }
 
-export async function fetchPinnedSkillToStore(
-  source: {
-    type: "git" | "local" | "well-known";
-    locator: string;
-    host?: string;
-    owner?: string;
-    repo?: string;
-    ref: string;
-    commitSha: string;
-    sourcePath: string;
-  },
-  expectedDigest?: string,
-  env: RuntimeEnv = process.env,
-  options?: { config?: KaskConfig; repair?: boolean; signal?: AbortSignal },
-) {
-  await assertValidPinnedLocator(source, options?.config);
+export function needsGitInventoryRefresh(repoRec: VaultRepoRecord) {
+  if (repoRec.discoveryVersion !== DISCOVERY_VERSION) return true;
 
-  if (source.type === "well-known") {
-    const siteLocator = parseWellKnownLocator(source.locator).locator;
+  if (repoRec.selection === "all") {
+    const excluded = new Set(repoRec.excludedSkills ?? []);
 
-    return fetchPinnedWellKnownTree(source, expectedDigest, env, {
-      ...(options?.repair ? { repair: true } : {}),
-      ...(options?.signal ? { signal: options.signal } : {}),
-      assertUrl: (url) => assertWellKnownArtifactTrusted(options?.config, siteLocator, url),
-    });
+    return repoRec.availableSkills.some(
+      (name) => !excluded.has(name) && !Object.hasOwn(repoRec.skills, name),
+    );
   }
 
-  assertSafeSourcePath(source.sourcePath);
+  const available = new Set(repoRec.availableSkills);
 
-  if (source.type === "local" && !(await isGitRepositoryPath(source.locator))) {
-    const skillDir = await resolveContainedSkillDir(source.locator, source.sourcePath);
-
-    return putTree(skillDir, env, {
-      ...(expectedDigest ? { expectedDigest } : {}),
-      ...(options?.repair ? { repair: true } : {}),
-    });
-  }
-
-  const targetRef =
-    source.commitSha && source.commitSha !== "local" ? source.commitSha : source.ref;
-
-  const sparsePaths =
-    source.sourcePath && source.sourcePath !== "." ? [source.sourcePath] : undefined;
-
-  const fetched = await fetchGitRepoToTemp(
-    source.locator,
-    targetRef,
-    sparsePaths,
-    env,
-    options?.signal,
+  return repoRec.selection.some(
+    (name) => available.has(name) && !Object.hasOwn(repoRec.skills, name),
   );
-
-  try {
-    const skillDir = await resolveContainedSkillDir(fetched.dir, source.sourcePath);
-
-    try {
-      return await putTree(skillDir, env, {
-        ...(expectedDigest ? { expectedDigest } : {}),
-        ...(options?.repair ? { repair: true } : {}),
-      });
-    } catch (err) {
-      if (err instanceof KaskError && err.code === "DIGEST_MISMATCH") {
-        throw new KaskError(
-          "DIGEST_MISMATCH",
-          `${err.message} kask hashes raw Git blobs without .gitattributes, core.autocrlf, or LFS smudge filters (and Windows without symlink privileges writes symlink fallbacks as plain files with different digests). If this lockfile was pinned by an older kask version, run \`kask update\` and \`kask upgrade\` to re-pin; on Windows with symlinked skills, enable Developer Mode instead of re-pinning.`,
-          { cause: err, ...(err.details ? { details: err.details } : {}) },
-        );
-      }
-
-      throw err;
-    }
-  } finally {
-    await fetched.cleanup();
-  }
 }
 
 export async function checkUpstreamHead(
   repoRec: VaultRepoRecord,
   env: RuntimeEnv = process.env,
-  options?: { signal?: AbortSignal | undefined },
+  options?: { config?: KaskConfig | undefined; signal?: AbortSignal | undefined },
 ) {
   throwIfAborted(options?.signal);
 
   if (repoRec.sourceType === "well-known") {
-    return checkWellKnownUpstream(repoRec, { signal: options?.signal });
+    return checkWellKnownUpstream(repoRec, { config: options?.config, signal: options?.signal });
   }
 
   if (
@@ -340,16 +314,38 @@ export async function checkUpstreamHead(
     return { latestSha: null as string | null, status: "local" as const };
   }
 
+  try {
+    await assertValidPinnedLocator(
+      {
+        type: "git",
+        locator: repoRec.source,
+        host: repoRec.host,
+        owner: repoRec.owner,
+        repo: repoRec.repo,
+      },
+      options?.config,
+    );
+  } catch (err) {
+    return {
+      latestSha: null as string | null,
+      status: "error" as const,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
   const skillShas = Object.values(repoRec.skills).map((s) => s.commitSha);
 
   const currentShas = new Set(
     skillShas.length > 0 ? skillShas : repoRec.commitSha ? [repoRec.commitSha] : [],
   );
 
+  const missingSelected = needsGitInventoryRefresh(repoRec);
+
   if (repoRec.ref && looksLikeCommitSha(repoRec.ref)) {
     const pinnedLower = repoRec.ref.toLowerCase();
 
     const matchesPin =
+      !missingSelected &&
       currentShas.size > 0 &&
       [...currentShas].every((sha) => sha.toLowerCase().startsWith(pinnedLower));
 
@@ -359,12 +355,7 @@ export async function checkUpstreamHead(
     };
   }
 
-  const { prefixArgs, gitEnv } = await buildGitArgsWithAuth(
-    repoRec.source,
-    env,
-    undefined,
-    options?.signal,
-  );
+  const { prefixArgs, gitEnv } = await buildGitArgs(repoRec.source, env, options);
 
   const queries =
     repoRec.ref && repoRec.ref !== "HEAD"
@@ -408,7 +399,11 @@ export async function checkUpstreamHead(
     };
   }
 
-  const upToDate = currentShas.size > 0 && currentShas.size === 1 && currentShas.has(latestSha);
+  const upToDate =
+    !missingSelected &&
+    currentShas.size > 0 &&
+    currentShas.size === 1 &&
+    currentShas.has(latestSha);
 
   return {
     latestSha,

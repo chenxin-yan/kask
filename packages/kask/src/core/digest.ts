@@ -15,14 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { KaskError } from "./errors";
+import { trimEndChars } from "./text";
 
 const HFS_IGNORABLE_RE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
 
 export function isDotGitSegment(segment: string) {
-  const stripped = segment
-    .replace(HFS_IGNORABLE_RE, "")
-    .replace(/[. ]+$/, "")
-    .toLowerCase();
+  const stripped = trimEndChars(segment.replace(HFS_IGNORABLE_RE, ""), ". ").toLowerCase();
 
   return stripped === ".git" || /^git~[0-9]+$/.test(stripped);
 }

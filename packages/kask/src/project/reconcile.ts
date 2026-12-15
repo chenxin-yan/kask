@@ -50,15 +50,6 @@ interface DesiredDestination {
   expectedDigest?: string;
 }
 
-interface ReconcileResult {
-  lock: ProjectLock;
-  state: ProjectState;
-  adapters: string[];
-  warnings: string[];
-  installedPaths: string[];
-  removedPaths: string[];
-}
-
 export async function reconcileProject(options: {
   scopeRoot: string;
   globalScope: boolean;
@@ -71,11 +62,17 @@ export async function reconcileProject(options: {
   env?: RuntimeEnv | undefined;
 }) {
   const env = options.env ?? process.env;
-  const { scopeRoot, globalScope, nextLock, config } = options;
-  const force = options.force ?? false;
-  const frozen = options.frozen ?? false;
-  const allowCopyAdoption = options.allowCopyAdoption ?? false;
-  const writeLockfile = options.writeLockfile ?? true;
+
+  const {
+    scopeRoot,
+    globalScope,
+    nextLock,
+    config,
+    force = false,
+    frozen = false,
+    allowCopyAdoption = false,
+    writeLockfile = true,
+  } = options;
 
   const currentState = await readProjectState(scopeRoot);
 
@@ -143,58 +140,59 @@ export async function reconcileProject(options: {
     }
   }
 
+  function registerProjection(
+    publicName: string,
+    entryId: string,
+    delivery: DeliveryMode,
+    proj: { dir: string; digest: string },
+  ) {
+    registerCanonicalAndAdapters({
+      publicName,
+      entryId,
+      kind: "projection",
+      sourceDir: proj.dir,
+      sourceIsProjection: true,
+      delivery,
+      expectedDigest: proj.digest,
+    });
+  }
+
+  async function registerFlatSkill(
+    publicName: string,
+    entryId: string,
+    treeDigest: string,
+    delivery: DeliveryMode,
+  ) {
+    const treeDir = await assertTreePresent(treeDigest, env);
+
+    registerCanonicalAndAdapters({
+      publicName,
+      entryId,
+      kind: "symlink",
+      sourceDir: treeDir,
+      sourceIsProjection: false,
+      delivery,
+      expectedDigest: treeDigest,
+    });
+  }
+
   return withVaultLock(async () => {
     for (const entry of nextLock.entries) {
       if (entry.kind === "skill") {
-        if (entry.mode === "manual") {
-          const proj = await buildManualProjection({
-            treeDigest: entry.treeDigest,
-            publicName: entry.publicName,
-            env,
-          });
+        const hashIdx = entry.id.lastIndexOf("#");
+        const upstreamSkillName = hashIdx !== -1 ? entry.id.slice(hashIdx + 1) : entry.publicName;
 
-          registerCanonicalAndAdapters({
-            publicName: entry.publicName,
-            entryId: entry.id,
-            kind: "projection",
-            sourceDir: proj.dir,
-            sourceIsProjection: true,
-            delivery: entry.delivery,
-            expectedDigest: proj.digest,
-          });
+        if (entry.mode === "manual" || entry.publicName !== upstreamSkillName) {
+          const projOpts = { treeDigest: entry.treeDigest, publicName: entry.publicName, env };
+
+          const proj =
+            entry.mode === "manual"
+              ? await buildManualProjection(projOpts)
+              : await buildAliasProjection(projOpts);
+
+          registerProjection(entry.publicName, entry.id, entry.delivery, proj);
         } else {
-          const hashIdx = entry.id.lastIndexOf("#");
-          const upstreamSkillName = hashIdx !== -1 ? entry.id.slice(hashIdx + 1) : entry.publicName;
-
-          if (entry.publicName !== upstreamSkillName) {
-            const proj = await buildAliasProjection({
-              treeDigest: entry.treeDigest,
-              publicName: entry.publicName,
-              env,
-            });
-
-            registerCanonicalAndAdapters({
-              publicName: entry.publicName,
-              entryId: entry.id,
-              kind: "projection",
-              sourceDir: proj.dir,
-              sourceIsProjection: true,
-              delivery: entry.delivery,
-              expectedDigest: proj.digest,
-            });
-          } else {
-            const treeDir = await assertTreePresent(entry.treeDigest, env);
-
-            registerCanonicalAndAdapters({
-              publicName: entry.publicName,
-              entryId: entry.id,
-              kind: "symlink",
-              sourceDir: treeDir,
-              sourceIsProjection: false,
-              delivery: entry.delivery,
-              expectedDigest: entry.treeDigest,
-            });
-          }
+          await registerFlatSkill(entry.publicName, entry.id, entry.treeDigest, entry.delivery);
         }
       } else if (entry.kind === "pack") {
         const proj = await buildRouterProjection({
@@ -224,30 +222,17 @@ export async function reconcileProject(options: {
 
         warnings.push(...proj.warnings);
 
-        registerCanonicalAndAdapters({
-          publicName: entry.publicName,
-          entryId: entry.id,
-          kind: "projection",
-          sourceDir: proj.dir,
-          sourceIsProjection: true,
-          delivery: entry.delivery,
-          expectedDigest: proj.digest,
-        });
+        registerProjection(entry.publicName, entry.id, entry.delivery, proj);
 
         for (const member of entry.members) {
           if (!member.promoted) continue;
 
-          const memberTreeDir = await assertTreePresent(member.treeDigest, env);
-
-          registerCanonicalAndAdapters({
-            publicName: member.name,
-            entryId: formatCanonicalSkillId(entry.id, member.name),
-            kind: "symlink",
-            sourceDir: memberTreeDir,
-            sourceIsProjection: false,
-            delivery: entry.delivery,
-            expectedDigest: member.treeDigest,
-          });
+          await registerFlatSkill(
+            member.name,
+            formatCanonicalSkillId(entry.id, member.name),
+            member.treeDigest,
+            entry.delivery,
+          );
         }
       }
     }
@@ -447,7 +432,7 @@ export async function reconcileProject(options: {
 
         removedPaths.push(staleKey);
 
-        if (prev?.createdDirs && prev.createdDirs.length > 0) {
+        if (prev?.createdDirs?.length) {
           await cleanupEmptyCreatedDirs(prev.createdDirs, scopeRoot, allowedSkillRoots);
         }
       }
@@ -474,16 +459,20 @@ export async function reconcileProject(options: {
 
     if (writeLockfile) await writeJsonAtomic(lockPath, nextLock);
 
-    if (!globalScope) await registerKnownProjectUnlocked(scopeRoot, env);
+    if (!globalScope) {
+      await registerKnownProjectUnlocked(scopeRoot, env);
 
-    if (!globalScope && config.defaults.gitExclude) {
-      const excludePaths: string[] = [".agents/.kask-state.json", ".agents/.kask.lock"];
+      if (config.defaults.gitExclude) {
+        const excludePaths = [
+          ".agents/.kask-state.json",
+          ".agents/.kask.lock",
+          ...Object.entries(nextManaged)
+            .filter(([key, rec]) => rec.kind !== "copy" && !isAbsolute(key))
+            .map(([key]) => key),
+        ];
 
-      for (const [key, rec] of Object.entries(nextManaged)) {
-        if (rec.kind !== "copy" && !isAbsolute(key)) excludePaths.push(key);
+        await syncGitInfoExclude(scopeRoot, excludePaths);
       }
-
-      await syncGitInfoExclude(scopeRoot, excludePaths);
     }
 
     return {
@@ -493,6 +482,6 @@ export async function reconcileProject(options: {
       warnings,
       installedPaths: installedPaths.sort(),
       removedPaths: removedPaths.sort(),
-    } satisfies ReconcileResult;
+    };
   }, env);
 }

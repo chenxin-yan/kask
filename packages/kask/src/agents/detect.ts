@@ -107,7 +107,7 @@ async function detectAgent(cap: AgentCapability, env: RuntimeEnv = process.env) 
 
   const globalSkills = resolveAgentGlobalSkillsDir(cap, env);
 
-  if (globalSkills && !cap.universal && (await isDirectory(globalSkills))) {
+  if (globalSkills && needsAdapterLink(cap, true) && (await isDirectory(globalSkills))) {
     hasSecondary = true;
 
     reasons.push(`skills-dir:${globalSkills}`);

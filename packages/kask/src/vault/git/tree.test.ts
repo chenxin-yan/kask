@@ -4,6 +4,7 @@ import {
   decodeUtf8Strict,
   parseLsTreeOutput,
   selectRelevantTreeEntries,
+  shouldSkipDiscoveryChild,
   type GitTreeEntry,
 } from "./tree";
 
@@ -246,5 +247,49 @@ describe("git-tree parsing and selection", () => {
         makeEntry("100644", "skills/a-extra/SKILL.md"),
       ]),
     ).not.toThrow();
+  });
+
+  test("discovers catalog dirs inside skills/ and root skills repos while skipping build/internal dirs", () => {
+    const oid = "5".repeat(40);
+
+    const paths = (list: string[], rootName?: string) =>
+      selectRelevantTreeEntries(
+        parseLsTreeOutput(
+          encodeLsTree(list.map((path) => ({ mode: "100644", type: "blob", oid, path }))),
+        ),
+        false,
+        rootName,
+      ).map((e) => e.path);
+
+    const mixed = [
+      "skills/dist/a/SKILL.md",
+      "Skills/target/b/SKILL.md",
+      "skills/references/c/SKILL.md",
+      "dist/ignored/SKILL.md",
+      "skills/node_modules/pkg/SKILL.md",
+    ];
+
+    expect(paths(mixed)).toEqual(mixed.slice(0, 3));
+
+    expect(paths(["dist/a/SKILL.md", "node_modules/p/SKILL.md"], "skills")).toEqual([
+      "dist/a/SKILL.md",
+    ]);
+
+    expect(paths(["dist/a/SKILL.md"], "other")).toEqual([]);
+
+    expect(paths(["dist/a/SKILL.md", "skills/dist/r/SKILL.md"], "skills")).toEqual([
+      "skills/dist/r/SKILL.md",
+    ]);
+
+    expect(
+      shouldSkipDiscoveryChild("references", {
+        insideSkillsContainer: false,
+        parentHasSkillMd: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldSkipDiscoveryChild("dist", { insideSkillsContainer: true, parentHasSkillMd: false }),
+    ).toBe(false);
   });
 });

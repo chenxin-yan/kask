@@ -8,6 +8,7 @@ import {
   WELL_KNOWN_OWNER,
   WELL_KNOWN_REPO,
 } from "../core/well-known-address";
+import { assertValidPinnedLocator, assertWellKnownArtifactTrusted } from "./pinned";
 import {
   type AssertUrl,
   errorMessage,
@@ -21,7 +22,7 @@ import {
   SHA256_RE,
   type WellKnownEntry,
 } from "./well-known";
-import type { RuntimeEnv, VaultRepoRecord } from "../types";
+import type { KaskConfig, RuntimeEnv, VaultRepoRecord } from "../types";
 
 export function parseWellKnownLocator(locator: string) {
   const url = URL.parse(locator);
@@ -146,6 +147,7 @@ export async function fetchPinnedWellKnownTree(
 async function latestLegacyDigests(
   entries: WellKnownEntry[],
   names: string[],
+  assertUrl?: AssertUrl,
   signal?: AbortSignal,
 ) {
   const workDir = await mkdtemp(join(tmpdir(), "kask-well-known-"));
@@ -158,7 +160,7 @@ async function latestLegacyDigests(
 
       digests.set(
         entry.name,
-        await materializeWellKnownSkill(entry, join(workDir, entry.name), undefined, signal),
+        await materializeWellKnownSkill(entry, join(workDir, entry.name), assertUrl, signal),
       );
     }
 
@@ -170,14 +172,20 @@ async function latestLegacyDigests(
 
 export async function checkWellKnownUpstream(
   repoRec: VaultRepoRecord,
-  options?: { signal?: AbortSignal | undefined },
+  options?: { config?: KaskConfig | undefined; signal?: AbortSignal | undefined },
 ) {
   try {
-    const index = await loadWellKnownIndex(
-      parseWellKnownLocator(repoRec.source).locator,
-      undefined,
-      options?.signal,
+    await assertValidPinnedLocator(
+      { type: "well-known", locator: repoRec.source },
+      options?.config,
     );
+
+    const locator = parseWellKnownLocator(repoRec.source).locator;
+
+    const assertUrl: AssertUrl = (url) =>
+      assertWellKnownArtifactTrusted(options?.config, locator, url);
+
+    const index = await loadWellKnownIndex(locator, assertUrl, options?.signal);
 
     const installed = Object.values(repoRec.skills);
     const pins = new Map(index.entries.map((e) => [e.name, e.pin]));
@@ -187,6 +195,7 @@ export async function checkWellKnownUpstream(
         ? await latestLegacyDigests(
             index.entries,
             installed.map((s) => s.name),
+            assertUrl,
             options?.signal,
           )
         : new Map(index.entries.map((e) => [e.name, e.digest ?? ""]));
@@ -195,7 +204,7 @@ export async function checkWellKnownUpstream(
 
     const unseen =
       repoRec.selection === "all" &&
-      index.entries.some((e) => !repoRec.skills[e.name] && !excluded.has(e.name));
+      index.entries.some((e) => !Object.hasOwn(repoRec.skills, e.name) && !excluded.has(e.name));
 
     const upToDate =
       !unseen &&

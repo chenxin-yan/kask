@@ -8,7 +8,7 @@ import { KaskError } from "../core/errors";
 import { evaluateHookPayload } from "../hooks";
 import { runSetup, type SetupReport } from "../setup/index";
 import { detectUserShell, getShellRcPath, type ShellKind } from "../setup/shell";
-import { canGuide, isJsonOutput } from "./interactive";
+import { canGuide } from "./interactive";
 
 const HOOK_AGENTS = ["claude-code", "cursor", "codex", "gemini-cli", "opencode"] as const;
 const SHELL_CHOICES = ["auto", "zsh", "bash", "fish"] as const;
@@ -331,7 +331,7 @@ export const setupCommand = defineCommand(
 
         printSetupReport(report, Boolean(flags.write), stdout);
 
-        if (!isJsonOutput(flags) && report.shellSnippet && !flags.write && flags.shell) {
+        if (canGuide(flags) && report.shellSnippet && !flags.write && flags.shell) {
           const resolvedShell = flags.shell === "auto" ? detectUserShell() : flags.shell;
 
           const steps = await ctx.nextSteps;

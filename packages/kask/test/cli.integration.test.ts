@@ -9,7 +9,7 @@ import {
   type TestSandbox,
 } from "./sandbox.test-utils";
 import { readVaultLock } from "../src/vault/catalog";
-import { evaluateTrust } from "../src/vault/discover";
+import { evaluateTrust } from "../src/vault/pinned";
 
 const sandboxes: TestSandbox[] = [];
 
