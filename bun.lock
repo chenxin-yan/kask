@@ -44,7 +44,7 @@
     },
     "packages/kask": {
       "name": "@chocockc/kask",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "bin": {
         "kask": "./src/cli.ts",
       },
