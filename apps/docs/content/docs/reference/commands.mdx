@@ -27,7 +27,7 @@ In scripts, CI, pipes, or `--json` runs, kask skips guided prompts and confirmat
 - Pass explicit positional targets and flags (`--dry-run`, `--apply`, `--frozen`, `--force`, `--allow-untrusted`, `--yes`, `--json`) in scripts and coding-agent tool calls.
 - `--pick` (`kask add`) and `--configure` (`kask agents`) require an interactive TTY and reject non-TTY shells or `--json` immediately with `INVALID_ARGS`.
 - Omitting `<source>` on `add` or `<name>` on `preset set` non-interactively fails with `VALIDATION`.
-- For a structured bundled skills setup report, use `kask setup --skills --json`. `--json` alone does not suppress prompts for `kask skills install`, `repair`, or `uninstall`. For unattended project operations, use `kask skills install --scope project --all`, `kask skills repair --scope project`, or `kask skills uninstall --scope project --all`. To uninstall specific skills, replace `--all` with one or more `--skill <name>` flags.
+- For a structured bundled skills setup report, use `kask setup --skills --json`. For unattended project operations (including `--json`), use `kask skills install --scope project --all`, `kask skills repair --scope project`, or `kask skills uninstall --scope project --all`. To uninstall specific skills, replace `--all` with one or more `--skill <name>` flags.
 - Agents can also read these docs directly at `/llms.txt`, `/llms-full.txt`, or `<page-url>.md`.
 
 ## Vault Commands

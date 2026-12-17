@@ -1,7 +1,7 @@
 import { table } from "@crustjs/format";
 import { defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
-import { multifilter } from "@crustjs/prompts";
+import { canPrompt, multifilter } from "@crustjs/prompts";
 import { dim, green, yellow } from "@crustjs/style";
 import { resolveVaultRef } from "../core/addressing";
 import { KaskError } from "../core/errors";
@@ -12,7 +12,7 @@ import { restoreVault } from "../vault/batch-fetch";
 import { readVaultLock } from "../vault/catalog";
 import { checkVaultUpdates, removeFromVault, updateVault } from "../vault/maintain";
 import { upgradeCommand } from "./activate";
-import { buildVaultTargetChoices, canGuide, isTerminalSafeArg } from "./interactive";
+import { buildVaultTargetChoices, isTerminalSafeArg } from "./interactive";
 import { displayRepo, printVaultUpdateDiff, shortCommit, withSpinner } from "./output";
 import { vaultAutoCommand } from "./vault-auto";
 
@@ -29,15 +29,14 @@ export const outdatedCommand = defineCommand(
         type: "string",
         description: "Optional repository to check (defaults to all vault repos)",
       })
-      .action(async ({ args, flags, ctx, signal }) => {
+      .action(async ({ args, ctx, signal }) => {
         const results = await withSpinner(
-          flags,
           { running: "Checking upstream for updates", done: "Checked upstream for updates" },
           () => checkVaultUpdates(args.repo, process.env, { signal }),
         );
 
         if (
-          canGuide(flags) &&
+          canPrompt() &&
           results.some((r) => r.status === "update-available") &&
           (args.repo === undefined || isTerminalSafeArg(args.repo))
         ) {
@@ -107,7 +106,6 @@ export const updateCommand = defineCommand(
       })
       .action(async ({ args, flags, ctx, stderr, signal }) => {
         const result = await withSpinner(
-          flags,
           { running: "Updating vault from upstream", done: "Fetched upstream changes" },
           () =>
             updateVault(args.repo, {
@@ -122,7 +120,7 @@ export const updateCommand = defineCommand(
           stderr(yellow(`warning: ${formatTerminalValue(warning)}`));
         }
 
-        if (result.updates.length > 0 && canGuide(flags)) {
+        if (result.updates.length > 0 && canPrompt()) {
           const steps = await ctx.nextSteps;
 
           if (result.dryRun) {
@@ -182,11 +180,11 @@ export const removeCommand = defineCommand(
         description:
           "Repository or skill reference to remove from vault (opens interactive picker if omitted in a terminal)",
       })
-      .action(async ({ args, flags, ctx }) => {
+      .action(async ({ args, ctx }) => {
         let refsToRemove: string[];
 
         if (args.ref) {
-          if (canGuide(flags)) {
+          if (canPrompt()) {
             const vault = await readVaultLock();
 
             const resolved = resolveVaultRef(args.ref, vault);
@@ -211,7 +209,7 @@ export const removeCommand = defineCommand(
 
           refsToRemove = [args.ref];
         } else {
-          if (!canGuide(flags)) {
+          if (!canPrompt()) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify a repository or skill reference to remove (e.g. `kask remove owner/repo#skill`).",
@@ -264,7 +262,7 @@ export const removeCommand = defineCommand(
           if (result.repoRemoved) repoRemoved = true;
         }
 
-        if (canGuide(flags) && removed.length > 0) {
+        if (canPrompt() && removed.length > 0) {
           const steps = await ctx.nextSteps;
 
           steps.add(
@@ -301,11 +299,9 @@ export const vaultCommand = defineCommand(
         },
         (sub) =>
           sub
-            .action(({ flags, signal }) =>
-              withSpinner(
-                flags,
-                { running: "Restoring vault store", done: "Restored vault store" },
-                () => restoreVault(process.env, { signal }),
+            .action(({ signal }) =>
+              withSpinner({ running: "Restoring vault store", done: "Restored vault store" }, () =>
+                restoreVault(process.env, { signal }),
               ),
             )
             .print(
@@ -338,7 +334,7 @@ export const gcCommand = defineCommand(
       .action(async ({ flags, ctx, stderr }) => {
         const extraProjectDirs = [process.cwd(), ...(flags.project ?? [])];
 
-        if (!flags["dry-run"] && canGuide(flags)) {
+        if (!flags["dry-run"] && canPrompt()) {
           const preview = await runGarbageCollect({
             dryRun: true,
             extraProjectDirs,
@@ -365,7 +361,7 @@ export const gcCommand = defineCommand(
         });
 
         if (
-          canGuide(flags) &&
+          canPrompt() &&
           result.dryRun &&
           (result.prunedTrees.length > 0 || result.prunedProjections.length > 0) &&
           (flags.project === undefined || flags.project.every(isTerminalSafeArg))

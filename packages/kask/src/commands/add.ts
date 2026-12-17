@@ -8,7 +8,7 @@ import { useTargets } from "../project/use";
 import { addToVault } from "../vault/add";
 import { useCommand } from "./activate";
 import { inspectCommand } from "./browse";
-import { canGuide, isJsonOutput, isTerminalSafeArg, truncateHint } from "./interactive";
+import { isJsonOutput, isTerminalSafeArg, truncateHint } from "./interactive";
 import { displayRepo, formatRows, plural, printActivation, startSpinner } from "./output";
 import type { RouterStrategy } from "../types";
 
@@ -144,7 +144,7 @@ export const addCommand = defineCommand(
           }
         }
 
-        const fetching = startSpinner(flags, `Fetching ${args.source}`);
+        const fetching = startSpinner(`Fetching ${args.source}`);
         const fetched = `Fetched ${args.source}`;
 
         let result: Awaited<ReturnType<typeof addToVault>>;
@@ -157,7 +157,7 @@ export const addCommand = defineCommand(
             allowUntrusted: flags["allow-untrusted"],
             signal,
             pickSkills:
-              flags.pick || (canGuide(flags) && !flags.all)
+              flags.pick || (canPrompt() && !flags.all)
                 ? async (available) => {
                     fetching?.stop("success", fetched);
 
@@ -250,7 +250,7 @@ export const addCommand = defineCommand(
           for (const warning of activation.warnings) {
             stderr(yellow(`warning: ${formatTerminalValue(warning)}`));
           }
-        } else if (canGuide(flags) && isTerminalSafeArg(result.repoKey)) {
+        } else if (canPrompt() && isTerminalSafeArg(result.repoKey)) {
           const steps = await ctx.nextSteps;
 
           const scriptedSkill = result.addedSkills.find((s) => s.hasScripts);

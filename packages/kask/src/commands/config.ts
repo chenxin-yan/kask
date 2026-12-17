@@ -1,7 +1,7 @@
 import { table } from "@crustjs/format";
 import { defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
-import { multiselect, select } from "@crustjs/prompts";
+import { canPrompt, multiselect, select } from "@crustjs/prompts";
 import { bold, cyan, dim, green } from "@crustjs/style";
 import { getAgentCapability, resolveAgentGlobalSkillsDir } from "../agents/capabilities";
 import { inspectAgents } from "../agents/detect";
@@ -13,7 +13,6 @@ import { readVaultLock } from "../vault/catalog";
 import { useCommand } from "./activate";
 import {
   buildVaultTargetChoices,
-  canGuide,
   isTerminalSafeArg,
   promptVaultTargetPick,
   truncateHint,
@@ -80,7 +79,7 @@ export const agentsCommand = defineCommand(
         let config = await readConfig();
 
         if (flags.configure) {
-          if (!canGuide(flags)) {
+          if (!canPrompt()) {
             throw new KaskError(
               "INVALID_ARGS",
               "`--configure` requires an interactive terminal (TTY) and cannot be combined with `--json`. Pass `--mode`, `--pin`, `--unpin`, `--disable`, or `--enable` instead.",
@@ -339,7 +338,7 @@ const presetSetCommand = defineCommand(
             "Skill or repository references to include in the preset (opens interactive picker if omitted in a terminal)",
         },
       )
-      .action(async ({ args, flags, ctx }) => {
+      .action(async ({ args, ctx }) => {
         const name = args.name.replace(/^@/, "").trim();
 
         if (!name) {
@@ -349,7 +348,7 @@ const presetSetCommand = defineCommand(
         let rawTargets = args.targets;
 
         if (rawTargets.length === 0) {
-          if (!canGuide(flags)) {
+          if (!canPrompt()) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill or repository reference for the preset.",
@@ -388,7 +387,7 @@ const presetSetCommand = defineCommand(
           },
         }));
 
-        if (canGuide(flags) && isTerminalSafeArg(name)) {
+        if (canPrompt() && isTerminalSafeArg(name)) {
           const steps = await ctx.nextSteps;
 
           steps.add(
@@ -422,13 +421,13 @@ const presetRemoveCommand = defineCommand(
         description:
           "Preset name (without leading @; opens interactive picker if omitted in a terminal)",
       })
-      .action(async ({ args, flags, ctx }) => {
+      .action(async ({ args, ctx }) => {
         const config = await readConfig();
 
         let name = args.name?.replace(/^@/, "").trim();
 
         if (!name) {
-          if (!canGuide(flags)) {
+          if (!canPrompt()) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify a preset name to remove (e.g. `kask preset remove frontend`).",
@@ -455,7 +454,7 @@ const presetRemoveCommand = defineCommand(
           throw new KaskError("NOT_FOUND", `Preset "@${name}" does not exist.`);
         }
 
-        if (canGuide(flags)) {
+        if (canPrompt()) {
           const ask = await ctx.confirm;
 
           await ask(`Remove preset @${formatTerminalIdentifier(name)}?`);

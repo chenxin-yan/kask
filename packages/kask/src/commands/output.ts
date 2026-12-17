@@ -1,11 +1,11 @@
 import { dirname, isAbsolute, relative, sep } from "node:path";
 import { padEnd, stringWidth } from "@crustjs/format";
 import { spinner } from "@crustjs/progress";
+import { canPrompt } from "@crustjs/prompts";
 import { bold, cyan, dim, green, yellow } from "@crustjs/style";
 import { AGENT_CAPABILITIES } from "../agents/capabilities";
 import { getHomeDir } from "../core/paths";
 import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
-import { canGuide } from "./interactive";
 import type { useTargets } from "../project/use";
 import type { VaultSkillUpdateDiff } from "../vault/maintain";
 
@@ -156,8 +156,8 @@ export function plural(count: number, singular: string, pluralForm = `${singular
   return `${count} ${count === 1 ? singular : pluralForm}`;
 }
 
-export function startSpinner(flags: object, message: string) {
-  if (!canGuide(flags) || !process.stderr.isTTY) return undefined;
+export function startSpinner(message: string) {
+  if (!canPrompt() || !process.stderr.isTTY) return undefined;
 
   const handle = spinner({ message: formatTerminalValue(message) });
 
@@ -171,11 +171,10 @@ export function startSpinner(flags: object, message: string) {
 }
 
 export async function withSpinner<T>(
-  flags: object,
   messages: { running: string; done: string },
   task: () => Promise<T>,
 ) {
-  const handle = startSpinner(flags, messages.running);
+  const handle = startSpinner(messages.running);
 
   try {
     const result = await task();

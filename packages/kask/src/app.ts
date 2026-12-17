@@ -10,7 +10,7 @@ import {
   noColor,
   version,
 } from "crustjs/extensions";
-import { input } from "@crustjs/prompts";
+import { canPrompt, input } from "@crustjs/prompts";
 import { getTerminalIO } from "@crustjs/utils/terminal";
 import { skills } from "crustjs/skills";
 import { unuseCommand, upgradeCommand, useCommand } from "./commands/activate";
@@ -19,7 +19,6 @@ import { inspectCommand, listCommand, searchCommand } from "./commands/browse";
 import { agentsCommand, presetCommand } from "./commands/config";
 import { doctorCommand, installCommand, statusCommand } from "./commands/inspect";
 import { createMcpCommand, migrateCommand } from "./commands/integrations";
-import { canGuide } from "./commands/interactive";
 import {
   gcCommand,
   outdatedCommand,
@@ -47,21 +46,6 @@ function normalizeCtrlNav(_ch: string | undefined, key?: KeypressKey) {
   }
 }
 
-function isCancellationError(error: unknown) {
-  let curr: unknown = error;
-
-  for (let i = 0; i < 8 && curr !== null && typeof curr === "object"; i += 1) {
-    if (curr instanceof Error && curr.name === "AbortError") return true;
-
-    curr =
-      "name" in curr && curr.name === "SuppressedError" && "suppressed" in curr
-        ? curr.suppressed
-        : null;
-  }
-
-  return false;
-}
-
 declare module "crustjs" {
   interface ArgExtras {
     question?: string;
@@ -72,8 +56,8 @@ const guidedInput = defineExtension("kask:guided-input")
   .owns({ args: { question: true } })
   .factory((ext) =>
     ext
-      .setup(({ flags, stderr, defer }) => {
-        if (!stderr.isTTY || !canGuide(flags)) return;
+      .setup(({ input, stdin, stderr, defer }) => {
+        if (!stdin.isTTY || !stderr.isTTY || input.flags.json === true) return;
 
         const stream = getTerminalIO()?.input ?? process.stdin;
 
@@ -84,10 +68,10 @@ const guidedInput = defineExtension("kask:guided-input")
         });
       })
       .preRun((ctx) => async () => {
-        if (!ctx.stderr.isTTY || !canGuide(ctx.flags)) return;
+        if (!ctx.stderr.isTTY || !canPrompt()) return;
 
         for (const arg of ctx.command.args) {
-          if (!arg.question || ctx.sources.args[arg.name] !== undefined) continue;
+          if (!arg.question || ctx.input.sources.args[arg.name] !== undefined) continue;
 
           const value = await input({
             message: arg.question,
@@ -103,8 +87,6 @@ const guidedInput = defineExtension("kask:guided-input")
 
 const sanitizeUnknownCommand = defineExtension("kask:sanitize-unknown-command").factory((ext) =>
   ext.onError((error, ctx) => {
-    if (isCancellationError(error)) return;
-
     if (!(error instanceof CrustError) || !error.is("COMMAND_NOT_FOUND")) return;
 
     const sanitized = sanitizeTerminalLine(error.details.input);
@@ -120,8 +102,6 @@ const sanitizeUnknownCommand = defineExtension("kask:sanitize-unknown-command").
 
 const sanitizeErrors = defineExtension("kask:sanitize-errors").factory((ext) =>
   ext.onError((error, ctx) => {
-    if (isCancellationError(error)) return;
-
     const msg = error instanceof Error && error.message ? error.message : String(error);
 
     return () => ctx.stderr(`Error: ${sanitizeTerminalText(msg)}`);

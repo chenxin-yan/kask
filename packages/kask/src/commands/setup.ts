@@ -1,6 +1,6 @@
 import { declareResult, defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
-import { confirm, input, multiselect, select } from "@crustjs/prompts";
+import { canPrompt, confirm, input, multiselect, select } from "@crustjs/prompts";
 import { bold, cyan, dim, green } from "@crustjs/style";
 import { inspectAgents } from "../agents/detect";
 import { readConfig } from "../core/config";
@@ -8,7 +8,6 @@ import { KaskError } from "../core/errors";
 import { evaluateHookPayload } from "../hooks";
 import { runSetup, type SetupReport } from "../setup/index";
 import { detectUserShell, getShellRcPath, type ShellKind } from "../setup/shell";
-import { canGuide } from "./interactive";
 
 const HOOK_AGENTS = ["claude-code", "cursor", "codex", "gemini-cli", "opencode"] as const;
 const SHELL_CHOICES = ["auto", "zsh", "bash", "fish"] as const;
@@ -223,7 +222,7 @@ export const setupCommand = defineCommand(
         );
 
         if (!hasTargets) {
-          if (!canGuide(flags)) {
+          if (!canPrompt()) {
             throw new KaskError(
               "INVALID_ARGS",
               "Select at least one setup target: --skills, --mcp, --hooks, --shell [zsh|bash|fish], or --all.",
@@ -316,7 +315,7 @@ export const setupCommand = defineCommand(
         });
 
         if (
-          canGuide(flags) &&
+          canPrompt() &&
           report.shellSnippet &&
           !flags.write &&
           flags.shell &&

@@ -49,7 +49,7 @@ When running in a non-interactive shell or agent tool call, pass explicit positi
 | `skills repair` | `kask skills repair --scope project` | Explicit scope skips the scope prompt. |
 | `skills uninstall` | `kask skills uninstall --scope project --all` | Replace `--all` with one or more `--skill <name>` flags to remove only selected skills. |
 
-`--json` alone does not suppress prompts for `skills install`, `skills repair`, or `skills uninstall`. The examples above target the project; use `--scope global` only when explicitly requested.
+`--json` disables prompts. Supply the choices shown above for unattended runs. The examples above target the project; use `--scope global` only when explicitly requested.
 
 ## Error Codes (`--json` stderr)
 

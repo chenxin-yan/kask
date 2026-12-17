@@ -49,14 +49,14 @@
   },
   "dependencies": {
     "@crustjs/format": "^0.1.0",
-    "@crustjs/mcp": "^0.5.0",
-    "@crustjs/progress": "^0.4.1",
-    "@crustjs/prompts": "^0.6.0",
-    "@crustjs/store": "^0.8.0",
+    "@crustjs/mcp": "^0.5.1",
+    "@crustjs/progress": "^0.4.2",
+    "@crustjs/prompts": "^0.7.0",
+    "@crustjs/store": "^0.8.1",
     "@crustjs/style": "^0.7.0",
-    "@crustjs/utils": "^0.5.1",
+    "@crustjs/utils": "^0.6.0",
     "atomically": "^2.1.1",
-    "crustjs": "^0.11.0",
+    "crustjs": "^0.12.0",
     "fflate": "^0.8.4",
     "jsonc-parser": "^3.3.1",
     "minisearch": "^7.2.0",
@@ -69,7 +69,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@crustjs/cli": "^0.11.0",
+    "@crustjs/cli": "^0.12.0",
     "@types/node": "^24",
     "@types/which": "^3.0.4"
   }

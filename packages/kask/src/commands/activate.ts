@@ -1,6 +1,6 @@
 import { defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
-import { multifilter } from "@crustjs/prompts";
+import { canPrompt, multifilter } from "@crustjs/prompts";
 import { bold, cyan, dim, green, yellow } from "@crustjs/style";
 import { readConfig } from "../core/config";
 import { KaskError } from "../core/errors";
@@ -12,7 +12,6 @@ import { useTargets } from "../project/use";
 import { readVaultLock } from "../vault/catalog";
 import {
   buildVaultTargetChoices,
-  canGuide,
   isTerminalSafeArg,
   promptVaultTargetPick,
   promptWholeRepoActivationMode,
@@ -127,7 +126,7 @@ export const useCommand = defineCommand(
         let flatOpt = flags.flat;
 
         if (targets.length === 0) {
-          if (!canGuide(flags)) {
+          if (!canPrompt()) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill, repo, or @preset to activate.",
@@ -256,7 +255,7 @@ export const unuseCommand = defineCommand(
         let targets = args.targets;
 
         if (targets.length === 0) {
-          if (!canGuide(flags)) {
+          if (!canPrompt()) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill or repo to deactivate.",
@@ -391,7 +390,7 @@ export const upgradeCommand = defineCommand(
         },
       })
       .action(async ({ flags, ctx, stderr }) => {
-        if (!flags["dry-run"] && canGuide(flags)) {
+        if (!flags["dry-run"] && canPrompt()) {
           const preview = await syncProject({
             projectDir: flags.project,
             global: flags.global,
@@ -429,7 +428,7 @@ export const upgradeCommand = defineCommand(
 
         if (
           result.changes.length > 0 &&
-          canGuide(flags) &&
+          canPrompt() &&
           flags["dry-run"] &&
           (flags.project === undefined || isTerminalSafeArg(flags.project))
         ) {

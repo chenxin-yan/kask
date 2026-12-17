@@ -486,6 +486,16 @@ describe("Guided interactive modes, prompts, confirmation & nextSteps", () => {
       expect(JSON.parse(res.stderr)).toMatchObject({ code: "VALIDATION" });
     }
 
+    const install = trackRun(sb.runInteractiveCli(["skills", "install", "--json"]));
+
+    await install.waitFor(/NON_INTERACTIVE/);
+
+    const missingScope = await install.done;
+
+    expect(missingScope.exitCode).toBe(1);
+    expect(missingScope.stdout).toBe("");
+    expect(JSON.parse(missingScope.stderr)).toMatchObject({ code: "NON_INTERACTIVE" });
+
     const pick = trackRun(sb.runInteractiveCli(["add", fixture.bareDir, "--pick", "--json"]));
 
     await pick.waitFor(/INVALID_ARGS/);

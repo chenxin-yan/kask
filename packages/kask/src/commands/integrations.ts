@@ -2,13 +2,13 @@ import { table } from "@crustjs/format";
 import { declareResult, defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
 import { MCP_CLIENTS, renderClaudeAddCommand, renderClientConfig } from "@crustjs/mcp";
-import { multiselect } from "@crustjs/prompts";
+import { canPrompt, multiselect } from "@crustjs/prompts";
 import { bold, dim, green, yellow } from "@crustjs/style";
 import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { serveKaskMcpStdio } from "../mcp/index";
 import { runMigrate, type MigrateReport } from "../migrate/index";
 import { resolveMcpLaunch } from "../setup/mcp";
-import { canGuide, isJsonOutput, isTerminalSafeArg } from "./interactive";
+import { isJsonOutput, isTerminalSafeArg } from "./interactive";
 
 type MigrateChoice = "apply" | "clean-links";
 
@@ -165,7 +165,7 @@ export const migrateCommand = defineCommand(
       .action(async ({ flags, ctx, stderr }) => {
         const hasExplicitMode = Boolean(flags["dry-run"] || flags.apply || flags["clean-links"]);
 
-        if (!hasExplicitMode && canGuide(flags)) {
+        if (!hasExplicitMode && canPrompt()) {
           const preview = await runMigrate({
             projectDir: flags.project,
             dryRun: true,
@@ -248,7 +248,7 @@ export const migrateCommand = defineCommand(
           includeExternal: flags["include-external"],
         });
 
-        if (canGuide(flags) && (flags.project === undefined || isTerminalSafeArg(flags.project))) {
+        if (canPrompt() && (flags.project === undefined || isTerminalSafeArg(flags.project))) {
           const steps = await ctx.nextSteps;
 
           const baseFlags = {

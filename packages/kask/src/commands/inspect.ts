@@ -1,6 +1,7 @@
 import { table } from "@crustjs/format";
 import { defineCommand } from "crustjs";
 import { nextSteps } from "crustjs/extensions";
+import { canPrompt } from "@crustjs/prompts";
 import { bold, cyan, dim, green, red, yellow } from "@crustjs/style";
 import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { runDoctor } from "../project/doctor";
@@ -8,7 +9,7 @@ import { getProjectStatus } from "../project/status";
 import { installFromLockfile } from "../project/sync";
 import { upgradeCommand, useCommand } from "./activate";
 import { searchCommand } from "./browse";
-import { canGuide, isTerminalSafeArg } from "./interactive";
+import { isTerminalSafeArg } from "./interactive";
 import { agentName, displayRepo, homePath, plural, withSpinner } from "./output";
 
 export const installCommand = defineCommand(
@@ -42,7 +43,6 @@ export const installCommand = defineCommand(
       })
       .action(async ({ flags, stderr, signal }) => {
         const result = await withSpinner(
-          flags,
           { running: "Restoring skills from lockfile", done: "Restored skills from lockfile" },
           () =>
             installFromLockfile({
@@ -97,7 +97,7 @@ export const statusCommand = defineCommand(
           global: flags.global,
         });
 
-        if (canGuide(flags)) {
+        if (canPrompt()) {
           const steps = await ctx.nextSteps;
 
           const projectSafe = flags.project === undefined || isTerminalSafeArg(flags.project);
@@ -216,10 +216,7 @@ export const doctorCommand = defineCommand(
         });
 
         if (!report.ok) {
-          if (
-            canGuide(flags) &&
-            (flags.project === undefined || isTerminalSafeArg(flags.project))
-          ) {
+          if (canPrompt() && (flags.project === undefined || isTerminalSafeArg(flags.project))) {
             const steps = await ctx.nextSteps;
 
             const scopeFlags = {

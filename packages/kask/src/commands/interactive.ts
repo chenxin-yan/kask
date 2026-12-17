@@ -1,14 +1,10 @@
-import { canPrompt, multifilter, select } from "@crustjs/prompts";
+import { multifilter, select } from "@crustjs/prompts";
 import { formatTerminalIdentifier, formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { getOwn } from "../schemas";
 import type { KaskConfig, RouterStrategy, VaultLock } from "../types";
 
 export function isJsonOutput(flags: object) {
   return "json" in flags && flags.json === true;
-}
-
-export function canGuide(flags: object) {
-  return !isJsonOutput(flags) && canPrompt();
 }
 
 export function isTerminalSafeArg(value: string) {
