@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { captureExecute } from "crustjs/testing";
 import type { InteractiveRun } from "crustjs/testing/interactive";
+import { createApp } from "../src/app";
 import { readConfig } from "../src/core/config";
 import { readVaultLock } from "../src/vault/catalog";
 import {
@@ -140,7 +142,7 @@ describe("Guided interactive modes, prompts, confirmation & nextSteps", () => {
     );
   });
 
-  test("guided add prompts for missing source via prompts() extension, supports --pick multifilter, and emits nextSteps", async () => {
+  test("guided add prompts for missing source, supports --pick multifilter, and emits nextSteps", async () => {
     const sb = await makeSandbox();
 
     const singleFixture = await createBareGitSkillRepo(sb.root, "single-skill", [
@@ -249,6 +251,7 @@ describe("Guided interactive modes, prompts, confirmation & nextSteps", () => {
     const cancelRes = await cancelRun.done;
 
     expect(cancelRes.exitCode).toBe(130);
+    expect(cancelRes.stderr).not.toContain("Error:");
 
     expect((await lstat(join(proj, ".agents", "skills", "react-ui"))).isSymbolicLink()).toBe(true);
 
@@ -351,7 +354,7 @@ describe("Guided interactive modes, prompts, confirmation & nextSteps", () => {
 
     agentsRun.keys("down", "return");
 
-    await agentsRun.waitFor(/Pin non-universal adapters/);
+    await agentsRun.waitFor(/Pin adapters/);
 
     agentsRun.keys("space", "return");
 
@@ -465,7 +468,99 @@ describe("Guided interactive modes, prompts, confirmation & nextSteps", () => {
     const addJson = await sb.runCli(["add", fixture.bareDir, "--json"]);
 
     expect(addJson.exitCode).toBe(0);
-    expect(addJson.stderr).not.toContain("Next steps:");
+    expect(addJson.stderr).toBe("");
     expect(JSON.parse(addJson.stdout)).toMatchObject({ repoKey: "_local/json-clean" });
+
+    for (const argv of [
+      ["add", "--json"],
+      ["preset", "set", "--json"],
+    ]) {
+      const run = trackRun(sb.runInteractiveCli(argv));
+
+      await run.waitFor(/VALIDATION/);
+
+      const res = await run.done;
+
+      expect(res.stdout).toBe("");
+      expect(res.exitCode).toBe(2);
+      expect(JSON.parse(res.stderr)).toMatchObject({ code: "VALIDATION" });
+    }
+
+    const pick = trackRun(sb.runInteractiveCli(["add", fixture.bareDir, "--pick", "--json"]));
+
+    await pick.waitFor(/INVALID_ARGS/);
+
+    const rejected = await pick.done;
+
+    expect(rejected.exitCode).toBe(1);
+    expect(rejected.stdout).toBe("");
+    expect(JSON.parse(rejected.stderr)).toMatchObject({ code: "INVALID_ARGS" });
+  });
+
+  test("Ctrl+N/Ctrl+P navigate prompts and upgrade --diff sanitizes ANSI filenames while keeping --json raw", async () => {
+    const sb = await makeSandbox();
+
+    const agentsRun = trackRun(sb.runInteractiveCli(["agents", "--configure"]));
+
+    await agentsRun.waitFor(/Adapter linking mode/);
+
+    agentsRun.keys("ctrl+n", "ctrl+p", "ctrl+n", "return");
+
+    await agentsRun.waitFor(/Pin adapters/);
+
+    agentsRun.keys("ctrl+n", "ctrl+n", "ctrl+p", "space", "return");
+
+    expect((await agentsRun.done).exitCode).toBe(0);
+
+    expect((await readConfig(sb.env)).agents).toMatchObject({ mode: "pinned", pinned: ["cline"] });
+
+    const ansiFile = "references/evil-\x1b[31mred\x1b[0m.md";
+
+    const fixture = await createBareGitSkillRepo(sb.root, "ctrl-nav", [
+      { path: "skills/panel-a/SKILL.md", content: makeSkillMd("panel-a", "A") },
+      { path: "skills/panel-b/SKILL.md", content: makeSkillMd("panel-b", "B", "# B\n") },
+      { path: "skills/panel-c/SKILL.md", content: makeSkillMd("panel-c", "C") },
+    ]);
+
+    const pickRun = trackRun(sb.runInteractiveCli(["add", fixture.bareDir, "--pick"]));
+
+    await pickRun.waitFor(/Select skills to add/);
+
+    pickRun.type("pn");
+
+    pickRun.keys("ctrl+n", "ctrl+n", "ctrl+p", "space", "return");
+
+    expect((await pickRun.done).exitCode).toBe(0);
+
+    expect(
+      Object.keys((await readVaultLock(sb.env)).repos["_local/ctrl-nav"]?.skills ?? {}),
+    ).toEqual(["panel-b"]);
+
+    const proj = await sb.makeProject("diff  ansi-proj", { git: true });
+
+    expect((await sb.runCli(["use", "panel-b"], { cwd: proj })).exitCode).toBe(0);
+
+    await fixture.commitFiles(
+      [
+        { path: "skills/panel-b/SKILL.md", content: makeSkillMd("panel-b", "B2", "# B2\n") },
+        { path: `skills/panel-b/${ansiFile}`, content: "p\n" },
+        { path: "skills/panel-b/references/two  spaces.md", content: "2\n" },
+      ],
+      "ansi file",
+    );
+
+    expect((await sb.runCli(["update"])).exitCode).toBe(0);
+
+    const runCap = (argv: string[]) =>
+      captureExecute(createApp(), argv, { cwd: proj, env: sb.env, raw: true });
+
+    const diffHuman = await runCap(["upgrade", "--diff", "--dry-run"]);
+
+    const diffJson = await runCap(["upgrade", "--diff", "--dry-run", "--json"]);
+
+    expect(diffHuman.stdout).not.toContain("\x1b[31m");
+    expect(diffHuman.stdout).toContain("references/evil-\\x1b[31mred\\x1b[0m.md");
+    expect(diffHuman.stdout).toContain("references/two  spaces.md");
+    expect(JSON.parse(diffJson.stdout).changes[0]?.fileDiff?.added).toContain(ansiFile);
   });
 });

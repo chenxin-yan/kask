@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import YAML from "yaml";
+import { trimChar, trimEndChar } from "./text";
 import type { ParsedSkill, SkillFrontmatter, SpecValidationResult } from "../types";
 
 const SKILL_NAME_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -17,36 +18,89 @@ export function isValidSpecSkillName(name: string) {
 }
 
 export function sanitizeSkillName(raw: string) {
-  const lowered = raw
+  const collapsed = raw
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/-{2,}/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, MAX_SKILL_NAME_LENGTH)
-    .replace(/-+$/g, "");
+    .replace(/-{2,}/g, "-");
+
+  const lowered = trimEndChar(trimChar(collapsed, "-").slice(0, MAX_SKILL_NAME_LENGTH), "-");
 
   return lowered || "skill";
 }
 
-export function extractFrontmatterParts(raw: string) {
-  const normalized = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(normalized);
+function scanLeadingPrefix(text: string) {
+  let pos = 0;
+  const comments: string[] = [];
 
-  if (!match) {
-    const emptyMatch = /^---\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(normalized);
+  while (pos < text.length) {
+    const ch = text[pos];
 
-    if (emptyMatch) {
-      return { hasFrontmatter: true, rawFrontmatter: "", body: emptyMatch[1] ?? "" };
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      pos += 1;
+
+      continue;
     }
 
-    return { hasFrontmatter: false, rawFrontmatter: "", body: normalized };
+    if (text.startsWith("<!--", pos)) {
+      const closeIdx = text.indexOf("-->", pos + 4);
+
+      if (closeIdx === -1) return { end: 0, comments: [] as string[] };
+
+      comments.push(text.slice(pos, closeIdx + 3));
+
+      pos = closeIdx + 3;
+
+      continue;
+    }
+
+    break;
   }
 
-  return {
-    hasFrontmatter: true,
-    rawFrontmatter: match[1] ?? "",
-    body: match[2] ?? "",
-  };
+  return { end: pos, comments };
+}
+
+export function prependLeadingCommentsToBody(body: string, leadingPrefix: string) {
+  const { comments } = scanLeadingPrefix(leadingPrefix);
+
+  if (comments.length === 0) return body;
+
+  let bodyStart = 0;
+
+  while (bodyStart < body.length && (body[bodyStart] === "\n" || body[bodyStart] === "\r")) {
+    bodyStart += 1;
+  }
+
+  const block = comments.join("\n");
+  const rest = bodyStart > 0 ? body.slice(bodyStart) : body;
+
+  return rest ? `\n${block}\n\n${rest}` : `\n${block}\n`;
+}
+
+export function extractFrontmatterParts(raw: string) {
+  const normalized = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  const { end } = scanLeadingPrefix(normalized);
+  const candidate = end > 0 ? normalized.slice(end) : normalized;
+  const leadingPrefix = end > 0 ? normalized.slice(0, end) : "";
+
+  const match =
+    /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(candidate) ??
+    /^---\r?\n()---(?:\r?\n|$)([\s\S]*)$/.exec(candidate);
+
+  return match
+    ? {
+        hasFrontmatter: true,
+        rawFrontmatter: match[1] ?? "",
+        body: match[2] ?? "",
+        skippedLeadingPrefix: end > 0,
+        leadingPrefix,
+      }
+    : {
+        hasFrontmatter: false,
+        rawFrontmatter: "",
+        body: normalized,
+        skippedLeadingPrefix: false,
+        leadingPrefix: "",
+      };
 }
 
 function detectNativeInvocationFeatures(frontmatter: Record<string, unknown>, body: string) {
@@ -114,6 +168,12 @@ export function parseSkillMarkdown(raw: string) {
     errors.push("SKILL.md is missing leading YAML frontmatter delimited by `---`.");
 
     return { errors, warnings };
+  }
+
+  if (parts.skippedLeadingPrefix) {
+    warnings.push(
+      "SKILL.md has leading blank lines or HTML comments before YAML frontmatter; place --- on the first line for strict Agent Skills compliance.",
+    );
   }
 
   let data: unknown;
@@ -256,6 +316,7 @@ export async function validateSkillDirectory(
       valid: false,
       errors: [`Missing SKILL.md in "${skillDir}".`],
       warnings: [],
+      frontmatterWarnings: [],
       hasScripts: false,
     } satisfies SpecValidationResult;
   }
@@ -290,6 +351,7 @@ export async function validateSkillDirectory(
     valid: errors.length === 0,
     errors,
     warnings,
+    frontmatterWarnings: parseWarnings,
     ...(parsed !== undefined ? { parsed } : {}),
     hasScripts,
   } satisfies SpecValidationResult;

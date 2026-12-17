@@ -1,8 +1,9 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { parseAddress } from "../core/addressing";
+import { parseAddress, type ParsedSource } from "../core/addressing";
 import { isWellKnownOwner, WELL_KNOWN_OWNER } from "../core/well-known-address";
 import { KaskError } from "../core/errors";
+import { trimEndChar } from "../core/text";
 import { parseWellKnownLocator } from "./site-pins";
 import type { KaskConfig } from "../types";
 
@@ -140,6 +141,43 @@ export function isTrustAllowlisted(
   );
 }
 
+type FetchableSource = Extract<ParsedSource, { kind: "git" | "local" | "well-known" }>;
+
+interface TrustDecision {
+  trusted: boolean;
+  action: "allow" | "warn" | "deny";
+  reason?: string;
+}
+
+export function isLocalFilesystemLocator(locator: string | undefined) {
+  if (!locator) return false;
+
+  const trimmed = locator.trim();
+
+  return isAbsolute(trimmed) && !SAFE_GIT_REMOTE_RE.test(trimmed);
+}
+
+export function evaluateTrust(
+  source: Pick<FetchableSource, "kind" | "host" | "owner" | "repo" | "repoKey"> & {
+    locator?: string | undefined;
+  },
+  config: KaskConfig,
+) {
+  if (
+    ((source.kind === "local" || source.host === "local") &&
+      isLocalFilesystemLocator(source.locator)) ||
+    config.trust.mode === "open" ||
+    isTrustAllowlisted(config.trust, source)
+  ) {
+    return { trusted: true, action: "allow" } satisfies TrustDecision;
+  }
+
+  const reason = `Source "${source.repoKey}" is not in trust allowlist (mode: ${config.trust.mode}).`;
+  const action = config.trust.mode === "strict" ? "deny" : "warn";
+
+  return { trusted: false, action, reason } satisfies TrustDecision;
+}
+
 function assertStrictlyTrusted(
   config: KaskConfig | undefined,
   source: { host: string; owner: string; repoKey: string; locator: string },
@@ -160,7 +198,7 @@ function assertStrictlyTrusted(
 function isWithinLocatorScope(siteUrl: URL, artifactUrl: URL) {
   if (artifactUrl.origin !== siteUrl.origin) return false;
 
-  const base = siteUrl.pathname.replace(/\/+$/, "");
+  const base = trimEndChar(siteUrl.pathname, "/");
 
   if (!base) return true;
 
@@ -172,10 +210,26 @@ export function assertWellKnownArtifactTrusted(
   siteLocator: string,
   artifactUrl: string,
 ) {
+  if (!config || config.trust.mode !== "strict") return;
+
   const url = URL.parse(artifactUrl);
   const site = URL.parse(siteLocator);
 
-  if (!url || (site && isWithinLocatorScope(site, url))) return;
+  if (!url) return;
+
+  if (site && isWithinLocatorScope(site, url)) {
+    const base = trimEndChar(site.pathname, "/");
+    const parsedSite = parseWellKnownLocator(base ? `${site.origin}${base}` : site.origin);
+
+    assertStrictlyTrusted(config, {
+      host: parsedSite.host,
+      owner: parsedSite.owner,
+      repoKey: parsedSite.repoKey,
+      locator: parsedSite.locator,
+    });
+
+    return;
+  }
 
   assertStrictlyTrusted(config, {
     host: url.host,
@@ -223,8 +277,8 @@ export async function assertValidPinnedLocator(
     return;
   }
 
-  if (source.type === "local" || source.host === "local") {
-    if (!isAbsolute(trimmed)) {
+  if (source.type === "local") {
+    if (!isLocalFilesystemLocator(trimmed)) {
       throw new KaskError(
         "SECURITY_VIOLATION",
         `Local pinned source locator "${source.locator}" must be an absolute path.`,
@@ -236,7 +290,7 @@ export async function assertValidPinnedLocator(
   }
 
   if (!SAFE_GIT_REMOTE_RE.test(trimmed)) {
-    if (source.host === undefined && isAbsolute(trimmed) && (await isGitRepositoryPath(trimmed))) {
+    if (isAbsolute(trimmed) && (await isGitRepositoryPath(trimmed))) {
       return;
     }
 

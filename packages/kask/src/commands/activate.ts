@@ -1,9 +1,10 @@
-import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
 import { multifilter } from "@crustjs/prompts";
 import { bold, cyan, dim, green, yellow } from "@crustjs/style";
 import { readConfig } from "../core/config";
 import { KaskError } from "../core/errors";
+import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { getProjectStatus } from "../project/status";
 import { syncProject, type SyncChange } from "../project/sync";
 import { unuseTargets } from "../project/unuse";
@@ -12,15 +13,14 @@ import { readVaultLock } from "../vault/catalog";
 import {
   buildVaultTargetChoices,
   canGuide,
+  isTerminalSafeArg,
   promptVaultTargetPick,
   promptWholeRepoActivationMode,
 } from "./interactive";
-import { displayPath, displayRepo, printActivation } from "./output";
+import { displayPath, displayRepo, printActivation, printFileDiff } from "./output";
 import type { RouterStrategy } from "../types";
 
-function shortDigest(digest?: string) {
-  if (!digest) return "-";
-
+function shortDigest(digest: string) {
   return digest.startsWith("sha256:") ? digest.slice(0, 19) : digest.slice(0, 12);
 }
 
@@ -33,15 +33,11 @@ function printSyncChanges(
 
   for (const ch of changes) {
     writeLine(
-      `${prefix}${cyan("~")} ${bold(ch.publicName)} ${dim(shortDigest(ch.fromDigest))} -> ${dim(shortDigest(ch.toDigest))}`,
+      `${prefix}${cyan("~")} ${bold(sanitizeTerminalLine(ch.publicName))} ${dim(shortDigest(ch.fromDigest))} -> ${dim(shortDigest(ch.toDigest))}`,
     );
 
     if (ch.fileDiff) {
-      for (const f of ch.fileDiff.added) writeLine(`    ${green("+")} ${f}`);
-
-      for (const f of ch.fileDiff.modified) writeLine(`    ${cyan("~")} ${f}`);
-
-      for (const f of ch.fileDiff.removed) writeLine(`    ${yellow("-")} ${f}`);
+      printFileDiff(ch.fileDiff, writeLine);
     }
   }
 }
@@ -119,8 +115,7 @@ export const useCommand = defineCommand(
           description: "Overwrite unowned or modified destination paths",
         },
       })
-      .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ args, flags, ctx, stdout, stderr }) => {
+      .action(async ({ args, flags, ctx, stderr }) => {
         let targets = args.targets;
 
         let packOpt: boolean | RouterStrategy | undefined = flags["pack-strategy"]
@@ -132,7 +127,7 @@ export const useCommand = defineCommand(
         let flatOpt = flags.flat;
 
         if (targets.length === 0) {
-          if (!canGuide(stdout)) {
+          if (!canGuide(flags)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill, repo, or @preset to activate.",
@@ -163,8 +158,6 @@ export const useCommand = defineCommand(
           });
 
           if (choices.length === 0) {
-            stdout(dim("Vault is empty. Add skills with `kask add <owner>/<repo>`."));
-
             const steps = await ctx.nextSteps;
 
             steps.add("kask add <owner>/<repo>", "Fetch a skill repository into the local vault");
@@ -208,12 +201,16 @@ export const useCommand = defineCommand(
         });
 
         for (const warning of result.warnings) {
-          stderr(yellow(`warning: ${warning}`));
+          stderr(yellow(`warning: ${formatTerminalValue(warning)}`));
         }
 
-        printActivation(result, stdout);
-
         return result;
+      })
+      .print((result, { stdout }) => {
+        if (result.activated.length === 0)
+          return stdout(dim("Vault is empty. Add skills with `kask add <owner>/<repo>`."));
+
+        printActivation(result, stdout);
       }),
 );
 
@@ -255,12 +252,11 @@ export const unuseCommand = defineCommand(
           description: "Remove even if destination was modified on disk",
         },
       })
-      .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ args, flags, stdout }) => {
+      .action(async ({ args, flags }) => {
         let targets = args.targets;
 
         if (targets.length === 0) {
-          if (!canGuide(stdout)) {
+          if (!canGuide(flags)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Specify at least one skill or repo to deactivate.",
@@ -281,42 +277,36 @@ export const unuseCommand = defineCommand(
                   if (!member.promoted) continue;
 
                   choices.push({
-                    label: `${entry.id}#${member.name}`,
+                    label: sanitizeTerminalLine(`${entry.id}#${member.name}`),
                     value: `${entry.id}#${member.name}`,
-                    hint: `promoted member of ${entry.publicName}`,
+                    hint: `promoted member of ${sanitizeTerminalLine(entry.publicName)}`,
                   });
                 }
               } else if (flags["from-pack"]) {
                 for (const member of entry.members ?? []) {
                   choices.push({
-                    label: `${entry.id}#${member.name}`,
+                    label: sanitizeTerminalLine(`${entry.id}#${member.name}`),
                     value: `${entry.id}#${member.name}`,
-                    hint: `member of ${entry.publicName}`,
+                    hint: `member of ${sanitizeTerminalLine(entry.publicName)}`,
                   });
                 }
               } else {
                 choices.push({
-                  label: entry.publicName,
+                  label: sanitizeTerminalLine(entry.publicName),
                   value: entry.id,
                   hint: `pack (${entry.members?.length ?? 0} members) [${entry.delivery}]`,
                 });
               }
             } else if (!flags.unpromote && !flags["from-pack"]) {
               choices.push({
-                label: entry.publicName,
+                label: sanitizeTerminalLine(entry.publicName),
                 value: entry.publicName,
-                hint: `${entry.id} [${entry.mode}/${entry.delivery}]`,
+                hint: `${sanitizeTerminalLine(entry.id)} [${entry.mode}/${entry.delivery}]`,
               });
             }
           }
 
           if (choices.length === 0) {
-            stdout(
-              dim(
-                `No matching kask-managed skills active in ${status.global ? "~/.agents/skills" : displayPath(status.scopeRoot)}.`,
-              ),
-            );
-
             return {
               scopeRoot: status.scopeRoot,
               global: status.global,
@@ -341,13 +331,30 @@ export const unuseCommand = defineCommand(
           force: flags.force,
         });
 
-        stdout(`${green("Deactivated")} ${result.deactivated.map(displayRepo).join(", ")}`);
+        return result;
+      })
+      .print((result, { stdout }) => {
+        if (result.deactivated.length === 0) {
+          stdout(
+            dim(
+              `No matching kask-managed skills active in ${result.global ? "~/.agents/skills" : formatTerminalValue(displayPath(result.scopeRoot))}.`,
+            ),
+          );
 
-        if (result.removedPaths.length > 0) {
-          stdout(dim(`  Removed ${result.removedPaths.map(displayPath).join(", ")}`));
+          return;
         }
 
-        return result;
+        stdout(
+          `${green("Deactivated")} ${result.deactivated.map((item) => sanitizeTerminalLine(displayRepo(item))).join(", ")}`,
+        );
+
+        if (result.removedPaths.length > 0) {
+          stdout(
+            dim(
+              `  Removed ${result.removedPaths.map((p) => formatTerminalValue(displayPath(p))).join(", ")}`,
+            ),
+          );
+        }
       }),
 );
 
@@ -383,9 +390,8 @@ export const upgradeCommand = defineCommand(
           description: "Overwrite locally modified destinations",
         },
       })
-      .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ flags, ctx, stdout, stderr }) => {
-        if (!flags["dry-run"] && canGuide(stdout)) {
+      .action(async ({ flags, ctx, stderr }) => {
+        if (!flags["dry-run"] && canGuide(flags)) {
           const preview = await syncProject({
             projectDir: flags.project,
             global: flags.global,
@@ -395,8 +401,6 @@ export const upgradeCommand = defineCommand(
           });
 
           if (preview.changes.length === 0) {
-            stdout(green("Project skills are already up to date with the vault."));
-
             return preview;
           }
 
@@ -407,7 +411,7 @@ export const upgradeCommand = defineCommand(
           const ask = await ctx.confirm;
 
           await ask(
-            `Upgrade ${preview.changes.length} pinned skill${preview.changes.length === 1 ? "" : "s"} in ${flags.global ? "~/.agents/skills" : displayPath(preview.scopeRoot)}?`,
+            `Upgrade ${preview.changes.length} pinned skill${preview.changes.length === 1 ? "" : "s"} in ${flags.global ? "~/.agents/skills" : formatTerminalValue(displayPath(preview.scopeRoot))}?`,
           );
         }
 
@@ -420,18 +424,15 @@ export const upgradeCommand = defineCommand(
         });
 
         for (const warning of result.warnings) {
-          stderr(yellow(`warning: ${warning}`));
+          stderr(yellow(`warning: ${formatTerminalValue(warning)}`));
         }
 
-        if (result.changes.length === 0) {
-          stdout(green("Project skills are already up to date with the vault."));
-
-          return result;
-        }
-
-        printSyncChanges(result.changes, Boolean(flags["dry-run"]), stdout);
-
-        if (!rendersResult(stdout) && flags["dry-run"]) {
+        if (
+          result.changes.length > 0 &&
+          canGuide(flags) &&
+          flags["dry-run"] &&
+          (flags.project === undefined || isTerminalSafeArg(flags.project))
+        ) {
           const steps = await ctx.nextSteps;
 
           steps.add(
@@ -448,5 +449,11 @@ export const upgradeCommand = defineCommand(
         }
 
         return result;
+      })
+      .print((result, { stdout, flags }) => {
+        if (!result.changes.length)
+          return stdout(green("Project skills are already up to date with the vault."));
+
+        printSyncChanges(result.changes, Boolean(flags["dry-run"]), stdout);
       }),
 );

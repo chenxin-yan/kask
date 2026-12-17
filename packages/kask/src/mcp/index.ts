@@ -21,7 +21,7 @@ function createMcpApp(options: CreateMcpAppOptions) {
     version: options.version,
     description: "Local-first skill package manager MCP server",
   })
-    .extend(mcp({ discovery: "direct" }))
+    .extend(mcp())
     .add(...vaultTools, ...projectTools);
 }
 
@@ -43,5 +43,5 @@ export async function serveKaskMcpStdio(options: {
     env: options.env,
   });
 
-  await serveStdio(mcpApp, { discovery: "direct" });
+  await serveStdio(mcpApp);
 }

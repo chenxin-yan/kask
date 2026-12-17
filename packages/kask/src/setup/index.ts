@@ -57,7 +57,7 @@ export async function runSetup(options: RunSetupOptions) {
   const doHooks = Boolean(options.hooks || options.all);
 
   if (doSkills) {
-    actions.push(...(await setupBundledSkills(detected, { dryRun, force, env })));
+    actions.push(...(await setupBundledSkills(detected, { config, dryRun, force, env })));
   }
 
   if (doMcp) {

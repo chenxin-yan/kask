@@ -15,8 +15,19 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { KaskError } from "./errors";
+import { trimEndChars } from "./text";
 
-const IGNORED_NAMES = new Set([".git", ".DS_Store"]);
+const HFS_IGNORABLE_RE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+export function isDotGitSegment(segment: string) {
+  const stripped = trimEndChars(segment.replace(HFS_IGNORABLE_RE, ""), ". ").toLowerCase();
+
+  return stripped === ".git" || /^git~[0-9]+$/.test(stripped);
+}
+
+function isIgnoredEntryName(name: string) {
+  return name.toLowerCase() === ".ds_store" || isDotGitSegment(name);
+}
 
 function assertPortableEntryName(name: string, parentDir: string) {
   if (name.includes("\\") || name.includes("/") || name.includes("\0")) {
@@ -89,7 +100,7 @@ async function walkSkillTree(rootDir: string, options?: { allowExternalSymlinks?
     const names = await readdir(currentDir);
 
     for (const name of names) {
-      if (IGNORED_NAMES.has(name)) continue;
+      if (isIgnoredEntryName(name)) continue;
 
       assertPortableEntryName(name, currentDir);
 
@@ -180,7 +191,7 @@ export async function copySkillTree(
     const names = await readdir(currentDir);
 
     for (const name of names) {
-      if (IGNORED_NAMES.has(name)) continue;
+      if (isIgnoredEntryName(name)) continue;
 
       assertPortableEntryName(name, currentDir);
 
@@ -273,7 +284,7 @@ export async function hasGitMetadata(rootDir: string) {
     const names = await readdir(currentDir);
 
     for (const name of names) {
-      if (name === ".git") {
+      if (isDotGitSegment(name)) {
         return true;
       }
 
@@ -309,4 +320,56 @@ export async function listSkillTreeFiles(
           ...(e.symlinkTarget !== undefined ? { target: e.symlinkTarget } : {}),
         },
   );
+}
+
+export async function computeTreeFileDiff(oldDir: string, newDir: string) {
+  const oldFiles = await listSkillTreeFiles(oldDir);
+
+  const newFiles = await listSkillTreeFiles(newDir);
+
+  const oldMap = new Map(oldFiles.map((f) => [f.path, f]));
+  const newMap = new Map(newFiles.map((f) => [f.path, f]));
+
+  const added = [...newMap.keys()].filter((p) => !oldMap.has(p)).sort();
+  const removed = [...oldMap.keys()].filter((p) => !newMap.has(p)).sort();
+  const modified: string[] = [];
+
+  for (const p of [...oldMap.keys()].filter((x) => newMap.has(x)).sort()) {
+    const oldEntry = oldMap.get(p);
+    const newEntry = newMap.get(p);
+
+    if (!oldEntry || !newEntry) continue;
+
+    if (oldEntry.kind !== newEntry.kind) {
+      modified.push(p);
+
+      continue;
+    }
+
+    if (oldEntry.kind === "symlink" && newEntry.kind === "symlink") {
+      if (oldEntry.target !== newEntry.target) modified.push(p);
+
+      continue;
+    }
+
+    if (oldEntry.kind === "file" && newEntry.kind === "file") {
+      if (oldEntry.executable !== newEntry.executable) {
+        modified.push(p);
+
+        continue;
+      }
+
+      try {
+        const a = await readFile(join(oldDir, p));
+
+        const b = await readFile(join(newDir, p));
+
+        if (!a.equals(b)) modified.push(p);
+      } catch {
+        modified.push(p);
+      }
+    }
+  }
+
+  return { added, removed, modified };
 }

@@ -94,7 +94,7 @@ Every command supports `--json` for machine-readable output. In an interactive t
 
 ## Supported Agents
 
-`kask` ships built-in capability metadata and machine detection for **19 coding agents** — 15 universal agents that read `.agents/skills/` directly, and 4 adapter-linked agents whose adapter directories are symlinked **only** when detected on your machine or pinned in config.
+`kask` ships built-in capability metadata and machine detection for **27 coding agents** — 23 universal agents that read `.agents/skills/` directly, and 4 adapter-linked agents whose adapter directories are symlinked **only** when detected on your machine or pinned in config.
 
 ### Universal Agents (read `.agents/skills/` directly)
 
@@ -117,8 +117,17 @@ No extra project folders are created for these agents. Global (`-g`) installs la
 | **Qwen Code** | `qwen-code` | `/` | — | — |
 | **Junie** | `junie` | — | — | — |
 | **Augment** | `augment` | `/` | — | — |
+| **Pi Coding Agent** | `pi` | `/skill:` | `disable-model-invocation` | — |
+| **Oh My Pi** | `oh-my-pi` | `/skill:` | `disable-model-invocation` | — |
+| **Factory Droid CLI** | `factory-droid` | `/` | `disable-model-invocation` | — |
+| **Devin CLI** | `devin` | `/` | — | — |
+| **Grok Build CLI** | `grok-build` | `/` | `disable-model-invocation` | — |
+| **Kimi Code CLI** | `kimi` | `/skill:` | `disable-model-invocation` | — |
+| **Kilo Code CLI** | `kilo` | `/` | — | — |
+| **Hermes Agent**<sup>2</sup> | `hermes` | `/` | — | — |
 
-<sup>1</sup> Antigravity does not read `~/.agents/skills`, so global installs are also linked into `~/.gemini/config/skills`.
+<sup>1</sup> Antigravity does not read `~/.agents/skills`, so global installs are also linked into `~/.gemini/config/skills` when detected or pinned (respecting `agents.mode`).
+<sup>2</sup> Hermes Agent reads project `.agents/skills` directly (in trusted projects), and reads global skills from `~/.hermes/skills` (or `$HERMES_HOME/skills`), so global installs are also linked there when detected or pinned (respecting `agents.mode`).
 
 ### Adapter-Linked Agents (symlinked only when detected or pinned)
 
@@ -126,12 +135,12 @@ Each active adapter links `<adapter-skills-dir>/<skill>` → `../../.agents/skil
 
 | Agent | ID | Project Skills Dir | Global Skills Dir | Picker | `--manual` Support | `kask setup` Automation |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Claude Code** | `claude-code` | `.claude/skills` | `~/.claude/skills`<sup>2</sup> | `/` | `disable-model-invocation` | MCP (`~/.claude.json`<sup>2</sup>), Hooks (`~/.claude/settings.json`<sup>2</sup>) |
+| **Claude Code** | `claude-code` | `.claude/skills` | `~/.claude/skills`<sup>3</sup> | `/` | `disable-model-invocation` | MCP (`~/.claude.json`<sup>3</sup>), Hooks (`~/.claude/settings.json`<sup>3</sup>) |
 | **Cline** | `cline` | `.cline/skills` | `~/.cline/skills` | `/` | — | — |
 | **Trae** | `trae` | `.trae/skills` | `~/.trae/skills` | `/` | — | — |
 | **Continue** | `continue` | `.continue/skills` | `~/.continue/skills` | `/` | — | — |
 
-<sup>2</sup> Relocated into `$CLAUDE_CONFIG_DIR` when set.
+<sup>3</sup> Relocated into `$CLAUDE_CONFIG_DIR` when set.
 
 Run `kask agents` (or `kask agents --all`) to inspect detection on your machine, and override automatic detection with `kask agents --pin <id>`, `--disable <id>`, or `--mode pinned`.
 
@@ -180,7 +189,7 @@ Prefix any command with `KASK_BYPASS=1` to bypass hooks or shell shims intention
 
 | Group | Commands |
 | --- | --- |
-| **Vault** | `add`, `list` (`ls`), `search`, `inspect`, `outdated`, `update`, `remove` (`rm`), `vault restore`, `gc` |
+| **Vault** | `add`, `list` (`ls`), `search`, `inspect`, `outdated`, `update`, `remove` (`rm`), `vault restore`, `vault auto`, `gc` |
 | **Project** | `use`, `unuse`, `upgrade`, `install` (`i`), `status`, `doctor` |
 | **Integration & Migration** | `migrate`, `setup`, `mcp` (`mcp config`) |
 | **Configuration** | `agents`, `preset` (`list`, `set`, `remove`), `self-update` |

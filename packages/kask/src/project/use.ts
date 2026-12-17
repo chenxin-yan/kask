@@ -5,6 +5,7 @@ import { readConfig } from "../core/config";
 import { KaskError } from "../core/errors";
 import { getProjectSkillsDir, getScopeRoot } from "../core/paths";
 import { isValidSpecSkillName, sanitizeSkillName } from "../core/spec";
+import { getOwn } from "../schemas";
 import { readVaultLock } from "../vault/catalog";
 import { emptyProjectLock, readProjectLock, withProjectLock } from "./io";
 import { defaultPackPublicName } from "./pack-name";
@@ -111,7 +112,7 @@ export async function useTargets(
 
     for (const ref of expandedRefs) {
       const resolved = resolveVaultRef(ref, vault, { cwd: scopeRoot, env });
-      const repoRec = vault.repos[resolved.repoKey];
+      const repoRec = getOwn(vault.repos, resolved.repoKey);
 
       if (!repoRec) {
         throw new KaskError(
@@ -121,7 +122,7 @@ export async function useTargets(
       }
 
       if (resolved.kind === "skill" && resolved.skillName) {
-        const skill = repoRec.skills[resolved.skillName];
+        const skill = getOwn(repoRec.skills, resolved.skillName);
 
         if (!skill) {
           throw new KaskError(
@@ -352,7 +353,11 @@ export async function useTargets(
             : config.defaults.routerStrategy;
 
         const upstreamRouterSkill =
-          strategy === "upstream" ? (repoRec.detectedRouter ?? null) : null;
+          strategy === "upstream" &&
+          repoRec.detectedRouter &&
+          Object.hasOwn(repoRec.skills, repoRec.detectedRouter)
+            ? repoRec.detectedRouter
+            : null;
 
         if (strategy === "upstream" && !upstreamRouterSkill) {
           throw new KaskError(
@@ -470,7 +475,9 @@ export async function useTargets(
 
     const detectedAgents = await inspectAgents(config, env);
 
-    const agentNotes = activated.map((a) => buildAgentNotes(a.publicName, a.mode, detectedAgents));
+    const agentNotes = activated.map((a) =>
+      buildAgentNotes(a.publicName, a.mode, detectedAgents, { config, globalScope }),
+    );
 
     return {
       scopeRoot,

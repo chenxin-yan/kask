@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { declareOutput, defineCommand } from "crustjs";
+import { declareResult, defineCommand } from "crustjs";
 import { getProjectStatus } from "../project/status";
 import { unuseTargets } from "../project/unuse";
 import { useTargets } from "../project/use";
@@ -28,7 +28,7 @@ export function createProjectMcpTools(allowedRoots: ReadonlyArray<string>, env: 
               "Target project directory (must be within --allow-root; defaults to first allowed root)",
           },
         })
-        .output(declareOutput<Record<string, unknown>>())
+        .result(declareResult<Record<string, unknown>>())
         .action(async ({ flags }) => {
           const canonicalDir = await assertAllowedProjectDir(flags.projectDir, allowedRoots, env);
 
@@ -128,7 +128,7 @@ export function createProjectMcpTools(allowedRoots: ReadonlyArray<string>, env: 
             description: "Return SKILL.md contents for immediate same-turn use",
           },
         })
-        .output(declareOutput<Record<string, unknown>>())
+        .result(declareResult<Record<string, unknown>>())
         .action(async ({ flags }) => {
           const canonicalDir = await assertAllowedProjectDir(flags.projectDir, allowedRoots, env);
 
@@ -217,7 +217,7 @@ export function createProjectMcpTools(allowedRoots: ReadonlyArray<string>, env: 
             description: "Remove member skill from its router pack",
           },
         })
-        .output(declareOutput<Record<string, unknown>>())
+        .result(declareResult<Record<string, unknown>>())
         .action(async ({ flags }) => {
           const canonicalDir = await assertAllowedProjectDir(flags.projectDir, allowedRoots, env);
 

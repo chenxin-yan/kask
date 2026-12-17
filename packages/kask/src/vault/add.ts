@@ -2,12 +2,22 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { parseAddress, type ParsedSource } from "../core/addressing";
 import { readConfig } from "../core/config";
-import { KaskError } from "../core/errors";
+import { KaskError, throwIfAborted } from "../core/errors";
 import { parseSubpathWellKnownCandidate } from "../core/well-known-address";
+import { getOwn } from "../schemas";
 import { readVaultLock, withVaultLock, writeVaultLock } from "./catalog";
-import { evaluateTrust, fetchSource, storeDiscoveredSkills } from "./discover";
-import { assertWellKnownArtifactTrusted } from "./pinned";
+import { detectInstalledRouterSkill, fetchSource, storeDiscoveredSkills } from "./discover";
+import { DISCOVERY_VERSION } from "./git/tree";
+import { assertWellKnownArtifactTrusted, evaluateTrust } from "./pinned";
 import { parseWellKnownLocator } from "./site-pins";
+import {
+  applySkillExclusions,
+  assertSkillsNotAllExcluded,
+  isGlobPattern,
+  matchSkillPatterns,
+  parseSkillPatterns,
+  pickFromEligibleSkills,
+} from "./skill-match";
 import { errorMessage, loadWellKnownIndex } from "./well-known";
 import type {
   KaskConfig,
@@ -25,47 +35,131 @@ export function resolveLocalRepoIdentity(
 ) {
   const normalizedLocator = resolve(locator);
 
-  for (const [key, rec] of Object.entries(vault.repos)) {
-    if (rec.host === "local" && resolve(rec.source) === normalizedLocator) {
+  for (const [key, rec] of Object.entries(vault.repos))
+    if (rec.host === "local" && resolve(rec.source) === normalizedLocator)
       return { repoKey: key, repoName: rec.repo };
-    }
-  }
 
-  const existing = vault.repos[defaultRepoKey];
+  const existing = getOwn(vault.repos, defaultRepoKey);
 
-  if (!existing || resolve(existing.source) === normalizedLocator) {
+  if (!existing || resolve(existing.source) === normalizedLocator)
     return { repoKey: defaultRepoKey, repoName: defaultRepoName };
-  }
 
   const suffix = createHash("sha256").update(normalizedLocator).digest("hex").slice(0, 6);
   const disambiguatedRepo = `${defaultRepoName}-${suffix}`;
 
-  return {
-    repoKey: `_local/${disambiguatedRepo}`,
-    repoName: disambiguatedRepo,
-  };
+  return { repoKey: `_local/${disambiguatedRepo}`, repoName: disambiguatedRepo };
 }
 
 export interface AddToVaultOptions {
   skills?: string[] | undefined;
+  exclude?: string[] | undefined;
   all?: boolean | undefined;
   pickSkills?:
     | ((available: Array<{ name: string; description: string }>) => Promise<string[] | "all">)
     | undefined;
   allowUntrusted?: boolean | undefined;
+  signal?: AbortSignal | undefined;
   cwd?: string | undefined;
   env?: RuntimeEnv | undefined;
 }
 
-interface AddToVaultResult {
+interface SkillCatalogView {
   repoKey: string;
-  source: string;
-  ref: string;
-  commitSha: string;
-  addedSkills: VaultSkillRecord[];
-  selection: "all" | string[];
-  detectedRouter: string | null;
-  warnings: string[];
+  availableSkills: ReadonlyArray<string>;
+  invalidSkills: ReadonlyArray<{ name?: string; errors: string[] }>;
+}
+
+function assertPatternsMatched(unmatched: ReadonlyArray<string>, catalog: SkillCatalogView) {
+  const invalidNames = catalog.invalidSkills
+    .map((x) => x.name)
+    .filter((n): n is string => n !== undefined);
+
+  for (const pat of unmatched) {
+    const matchedInvalid = matchSkillPatterns(invalidNames, [pat]).matched[0];
+
+    const failure = matchedInvalid
+      ? catalog.invalidSkills.find((x) => x.name === matchedInvalid)
+      : undefined;
+
+    if (failure)
+      throw new KaskError(
+        "SPEC_INVALID",
+        `Skill "${failure.name ?? pat}" from "${catalog.repoKey}" could not be added: ${failure.errors.join("; ")}`,
+      );
+
+    const prefix = isGlobPattern(pat)
+      ? `Skill pattern "${pat}" matched no skills`
+      : `Skill "${pat}" not found`;
+
+    throw new KaskError(
+      "NOT_FOUND",
+      `${prefix} in "${catalog.repoKey}". Available: ${catalog.availableSkills.join(", ")}.`,
+    );
+  }
+}
+
+async function selectSkillsToAdd(
+  entries: ReadonlyArray<{ name: string; description: string }>,
+  catalog: SkillCatalogView,
+  opts: {
+    wholeRepoRequested: boolean;
+    requestedPatterns: ReadonlyArray<string>;
+    excludePatterns: ReadonlyArray<string>;
+    pickSkills: AddToVaultOptions["pickSkills"];
+  },
+) {
+  const validNames = entries.map((e) => e.name).sort();
+  const requested = !opts.wholeRepoRequested && opts.requestedPatterns.length > 0;
+  let baseNames = validNames;
+
+  if (requested) {
+    const { matched, unmatched } = matchSkillPatterns(validNames, opts.requestedPatterns);
+
+    assertPatternsMatched(unmatched, catalog);
+
+    baseNames = matched;
+  }
+
+  const res = applySkillExclusions(baseNames, catalog.availableSkills, opts.excludePatterns);
+
+  if (baseNames.length > 0) assertSkillsNotAllExcluded(res, opts.excludePatterns, catalog.repoKey);
+
+  if (!requested && !opts.wholeRepoRequested && opts.pickSkills) {
+    const picked = await pickFromEligibleSkills(entries, res.kept, opts.pickSkills);
+
+    if (picked !== "all") {
+      const afterPick = applySkillExclusions(picked, catalog.availableSkills, opts.excludePatterns);
+
+      assertSkillsNotAllExcluded(afterPick, opts.excludePatterns, catalog.repoKey);
+
+      return {
+        targetSkillNames: afterPick.kept,
+        excludedSkillNames: afterPick.excluded,
+        isWholeRepoRequest: false,
+      };
+    }
+  }
+
+  return {
+    targetSkillNames: res.kept,
+    excludedSkillNames: res.excluded,
+    isWholeRepoRequest: !requested,
+  };
+}
+
+function loadTrustedWellKnownIndex(
+  rawLocator: string,
+  config: KaskConfig,
+  allowUntrusted: boolean | undefined,
+  signal?: AbortSignal,
+) {
+  const locator = parseWellKnownLocator(rawLocator).locator;
+
+  return loadWellKnownIndex(
+    locator,
+    (url) => assertWellKnownArtifactTrusted(allowUntrusted ? undefined : config, locator, url),
+    signal,
+  );
 }
 
 type FetchableSource = Extract<ParsedSource, { kind: "git" | "local" | "well-known" }>;
@@ -77,32 +171,24 @@ async function resolveAddSource(
   env: RuntimeEnv,
   allowUntrusted: boolean | undefined,
   warnings: string[],
+  signal?: AbortSignal,
 ) {
   const wkCandidate = parsed.kind === "git" ? parseSubpathWellKnownCandidate(rawSource) : null;
 
   if (!wkCandidate) {
     const trust = evaluateTrust(parsed, config);
 
-    if (trust.action === "deny" && !allowUntrusted) {
+    if (trust.action === "deny" && !allowUntrusted)
       throw new KaskError("TRUST_DENIED", trust.reason ?? `Untrusted source: ${parsed.repoKey}`);
-    }
 
-    if (trust.action === "warn" && trust.reason) {
-      warnings.push(trust.reason);
-    }
+    if (trust.action === "warn" && trust.reason) warnings.push(trust.reason);
 
-    if (parsed.kind === "well-known") {
-      const locator = parseWellKnownLocator(parsed.locator).locator;
+    const preloadedIndex =
+      parsed.kind === "well-known"
+        ? await loadTrustedWellKnownIndex(parsed.locator, config, allowUntrusted, signal)
+        : undefined;
 
-      const assertUrl = (url: string) =>
-        assertWellKnownArtifactTrusted(allowUntrusted ? undefined : config, locator, url);
-
-      const preloadedIndex = await loadWellKnownIndex(locator, assertUrl);
-
-      return { source: parsed, preloadedIndex, wkProbeError: undefined };
-    }
-
-    return { source: parsed, preloadedIndex: undefined, wkProbeError: undefined };
+    return { source: parsed, preloadedIndex, wkProbeError: undefined };
   }
 
   const gitTrust = evaluateTrust(parsed, config);
@@ -110,57 +196,49 @@ async function resolveAddSource(
   const gitAllowed = Boolean(allowUntrusted) || gitTrust.action !== "deny";
   const wkAllowed = Boolean(allowUntrusted) || wkTrust.action !== "deny";
 
-  if (!gitAllowed && !wkAllowed) {
+  if (!gitAllowed && !wkAllowed)
     throw new KaskError(
       "TRUST_DENIED",
       `Source "${parsed.repoKey}" (or "${wkCandidate.repoKey}") is not in trust allowlist (mode: ${config.trust.mode}).`,
     );
-  }
 
   let wkProbeError: unknown;
 
   if (wkAllowed) {
-    const locator = parseWellKnownLocator(wkCandidate.locator).locator;
-
-    const assertUrl = (url: string) =>
-      assertWellKnownArtifactTrusted(allowUntrusted ? undefined : config, locator, url);
-
     try {
-      const preloadedIndex = await loadWellKnownIndex(locator, assertUrl);
+      const preloadedIndex = await loadTrustedWellKnownIndex(
+        wkCandidate.locator,
+        config,
+        allowUntrusted,
+        signal,
+      );
 
-      if (wkTrust.action === "warn" && wkTrust.reason) {
-        warnings.push(wkTrust.reason);
-      }
+      if (wkTrust.action === "warn" && wkTrust.reason) warnings.push(wkTrust.reason);
 
       return { source: wkCandidate, preloadedIndex, wkProbeError: undefined };
     } catch (err) {
-      if (!gitAllowed) throw err;
-
-      if (err instanceof KaskError && err.code === "TRUST_DENIED") {
-        throw err;
-      }
+      if (signal?.aborted || !gitAllowed) throw err;
 
       if (
         err instanceof KaskError &&
-        err.code === "INVALID_SCHEMA" &&
-        err.details?.["schema"] !== undefined
-      ) {
+        (err.code === "TRUST_DENIED" ||
+          (err.code === "INVALID_SCHEMA" && err.details?.["schema"] !== undefined))
+      )
         throw err;
-      }
 
       const existingVault = await readVaultLock(env).catch(() => null);
 
-      if (existingVault?.repos[wkCandidate.repoKey]?.sourceType === "well-known") {
-        throw err;
-      }
+      const existingWk = existingVault
+        ? getOwn(existingVault.repos, wkCandidate.repoKey)
+        : undefined;
+
+      if (existingWk?.sourceType === "well-known") throw err;
 
       wkProbeError = err;
     }
   }
 
-  if (gitTrust.action === "warn" && gitTrust.reason) {
-    warnings.push(gitTrust.reason);
-  }
+  if (gitTrust.action === "warn" && gitTrust.reason) warnings.push(gitTrust.reason);
 
   return { source: parsed, preloadedIndex: undefined, wkProbeError };
 }
@@ -188,37 +266,33 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
     env,
     options.allowUntrusted,
     warnings,
+    options.signal,
   );
 
-  const requestedSkills = new Set<string>(options.skills ?? []);
+  throwIfAborted(options.signal);
 
-  if (source.skillName) {
-    requestedSkills.add(source.skillName);
-  }
+  const selectionOpts = {
+    wholeRepoRequested: options.all === true,
+    requestedPatterns: parseSkillPatterns([
+      ...(options.skills ?? []),
+      ...(source.skillName ? [source.skillName] : []),
+    ]),
+    excludePatterns: parseSkillPatterns(options.exclude),
+    pickSkills: options.pickSkills,
+  };
 
-  let wholeRepoRequested = options.all === true;
-
-  if (
-    source.kind === "well-known" &&
-    preloadedIndex &&
-    !wholeRepoRequested &&
-    requestedSkills.size === 0
-  ) {
-    const picked =
-      options.pickSkills && preloadedIndex.entries.length > 1
-        ? await options.pickSkills(
-            preloadedIndex.entries.map(({ name, description }) => ({ name, description })),
-          )
-        : "all";
-
-    if (picked !== "all" && picked.length === 0) {
-      throw new KaskError("INVALID_ARGS", "No skills selected.");
-    }
-
-    wholeRepoRequested = picked === "all";
-
-    for (const name of picked === "all" ? [] : picked) requestedSkills.add(name);
-  }
+  const preloadedSelection =
+    source.kind === "well-known" && preloadedIndex
+      ? await selectSkillsToAdd(
+          preloadedIndex.entries,
+          {
+            repoKey: source.repoKey,
+            availableSkills: preloadedIndex.entries.map((e) => e.name).sort(),
+            invalidSkills: [],
+          },
+          selectionOpts,
+        )
+      : undefined;
 
   let fetched: Awaited<ReturnType<typeof fetchSource>>;
 
@@ -227,8 +301,14 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
       env,
       skipFailedSkills: true,
       ...(options.allowUntrusted ? {} : { config }),
+      ...(options.signal ? { signal: options.signal } : {}),
       ...(preloadedIndex ? { preloadedIndex } : {}),
-      ...(!wholeRepoRequested && requestedSkills.size > 0 ? { only: [...requestedSkills] } : {}),
+      ...(preloadedSelection && !preloadedSelection.isWholeRepoRequest
+        ? { only: preloadedSelection.targetSkillNames }
+        : {}),
+      ...(preloadedSelection?.isWholeRepoRequest && preloadedSelection.excludedSkillNames.length > 0
+        ? { exclude: preloadedSelection.excludedSkillNames }
+        : {}),
     });
   } catch (err) {
     if (wkProbeError !== undefined && err instanceof KaskError && err.code === "FETCH_FAILED") {
@@ -243,25 +323,27 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
   }
 
   try {
-    for (const req of wholeRepoRequested ? [] : requestedSkills) {
-      const failure = fetched.invalidSkills.find((x) => x.name === req);
+    const validNames = fetched.skills.map((s) => s.name);
+    const validSet = new Set(validNames);
 
-      if (failure) {
-        throw new KaskError(
-          "SPEC_INVALID",
-          `Skill "${req}" from "${fetched.repoKey}" could not be added: ${failure.errors.join("; ")}`,
-        );
-      }
+    if (preloadedSelection && !preloadedSelection.isWholeRepoRequest) {
+      const missing = preloadedSelection.targetSkillNames.filter((req) => !validSet.has(req));
 
-      if (!fetched.availableSkills.includes(req)) {
-        throw new KaskError(
-          "NOT_FOUND",
-          `Skill "${req}" not found in "${fetched.repoKey}". Available: ${fetched.availableSkills.join(", ")}.`,
-        );
-      }
+      assertPatternsMatched(missing, fetched);
     }
 
     if (fetched.skills.length === 0) {
+      if (
+        !preloadedSelection &&
+        !selectionOpts.wholeRepoRequested &&
+        selectionOpts.requestedPatterns.length > 0
+      ) {
+        assertPatternsMatched(
+          matchSkillPatterns(fetched.availableSkills, selectionOpts.requestedPatterns).unmatched,
+          fetched,
+        );
+      }
+
       const invalidDetail =
         fetched.invalidSkills.length > 0
           ? `\nInvalid SKILL.md entries:\n${fetched.invalidSkills.map((x) => `  - ${x.path}: ${x.errors.join("; ")}`).join("\n")}`
@@ -273,66 +355,40 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
       );
     }
 
-    for (const bad of fetched.invalidSkills) {
+    for (const bad of fetched.invalidSkills)
       warnings.push(
         bad.name
           ? `Skipped "${bad.name}" (${bad.path}) in "${fetched.repoKey}": ${bad.errors.join("; ")}`
           : `Skipped invalid SKILL.md at "${bad.path}" in "${fetched.repoKey}": ${bad.errors.join("; ")}`,
       );
-    }
 
     warnings.push(...fetched.discoveryWarnings);
 
-    let targetSkillNames: string[];
-    let isWholeRepoRequest = false;
-
-    if (wholeRepoRequested) {
-      targetSkillNames = fetched.skills.map((s) => s.name);
-
-      isWholeRepoRequest = true;
-    } else if (requestedSkills.size > 0) {
-      const availableSet = new Set(fetched.skills.map((s) => s.name));
-
-      for (const req of requestedSkills) {
-        if (!availableSet.has(req)) {
-          throw new KaskError(
-            "NOT_FOUND",
-            `Skill "${req}" not found in "${fetched.repoKey}". Available: ${fetched.availableSkills.join(", ")}.`,
-          );
+    const { targetSkillNames, excludedSkillNames, isWholeRepoRequest } = preloadedSelection
+      ? {
+          ...preloadedSelection,
+          targetSkillNames: preloadedSelection.isWholeRepoRequest
+            ? validNames
+            : preloadedSelection.targetSkillNames,
         }
-      }
-
-      targetSkillNames = [...requestedSkills].sort();
-    } else if (options.pickSkills && fetched.skills.length > 1) {
-      const picked = await options.pickSkills(
-        fetched.skills.map((s) => ({ name: s.name, description: s.description })),
-      );
-
-      if (picked !== "all" && picked.length === 0) {
-        throw new KaskError("INVALID_ARGS", "No skills selected.");
-      }
-
-      isWholeRepoRequest = picked === "all";
-
-      targetSkillNames =
-        picked === "all" ? fetched.skills.map((s) => s.name) : [...new Set(picked)].sort();
-    } else {
-      targetSkillNames = fetched.skills.map((s) => s.name);
-
-      isWholeRepoRequest = true;
-    }
+      : await selectSkillsToAdd(fetched.skills, fetched, selectionOpts);
 
     const selectedDiscovered = fetched.skills.filter((s) => targetSkillNames.includes(s.name));
 
     for (const s of selectedDiscovered) {
-      if (s.hasScripts) {
+      if (s.hasScripts)
         warnings.push(
           `Skill "${fetched.repoKey}#${s.name}" contains a scripts/ directory; inspect scripts with \`kask inspect ${fetched.repoKey}#${s.name}\`.`,
         );
-      }
+
+      for (const warning of s.warnings)
+        if (!warning.startsWith("Skill contains a scripts/ directory"))
+          warnings.push(`Skill "${fetched.repoKey}#${s.name}": ${warning}`);
     }
 
     return await withVaultLock(async () => {
+      throwIfAborted(options.signal);
+
       const vault = await readVaultLock(env);
 
       const identity =
@@ -341,84 +397,80 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
           : { repoKey: fetched.repoKey, repoName: fetched.repo };
 
       const targetRepoKey = identity.repoKey;
-      const existingRepo = vault.repos[targetRepoKey];
+      const existingRepo = getOwn(vault.repos, targetRepoKey);
 
       const storedNewSkills = await storeDiscoveredSkills(
         selectedDiscovered,
         fetched.commitSha,
         env,
         existingRepo?.skills,
+        options.signal,
       );
 
-      let mergedSkills: Record<string, VaultSkillRecord>;
-      let nextSelection: "all" | string[];
+      const mergedSkills: Record<string, VaultSkillRecord> = {
+        ...existingRepo?.skills,
+        ...storedNewSkills,
+      };
 
-      if (!existingRepo) {
-        mergedSkills = storedNewSkills;
+      const staleExcludedNames =
+        isWholeRepoRequest && existingRepo && selectionOpts.excludePatterns.length > 0
+          ? matchSkillPatterns(Object.keys(existingRepo.skills), selectionOpts.excludePatterns)
+              .matched
+          : [];
 
-        nextSelection = isWholeRepoRequest ? "all" : targetSkillNames;
-      } else if (isWholeRepoRequest) {
-        mergedSkills = {
-          ...existingRepo.skills,
-          ...storedNewSkills,
-        };
+      const effectiveExcluded = [...new Set([...excludedSkillNames, ...staleExcludedNames])];
 
-        nextSelection = "all";
-      } else {
-        mergedSkills = { ...existingRepo.skills };
+      if (isWholeRepoRequest) for (const name of effectiveExcluded) delete mergedSkills[name];
+      else if (existingRepo && fetched.sourceType === "git") {
+        const movedExisting = Object.entries(existingRepo.skills)
+          .filter(
+            ([name, prev]) =>
+              !targetSkillNames.includes(name) && prev.commitSha !== fetched.commitSha,
+          )
+          .map(([name]) => name);
 
-        const movedExisting: string[] = [];
-
-        for (const [name, prevSkill] of Object.entries(existingRepo.skills)) {
-          if (
-            !targetSkillNames.includes(name) &&
-            prevSkill.commitSha !== fetched.commitSha &&
-            fetched.sourceType === "git"
-          ) {
-            movedExisting.push(name);
-          }
-        }
-
-        if (movedExisting.length > 0) {
+        if (movedExisting.length > 0)
           warnings.push(
             `Upstream "${targetRepoKey}" moved to ${fetched.commitSha.slice(0, 12)} since previously added skill(s) [${movedExisting.join(", ")}] were fetched. Existing pinned skills were preserved; run \`kask update ${targetRepoKey}\` to align all skills.`,
           );
-        }
-
-        for (const [name, rec] of Object.entries(storedNewSkills)) {
-          mergedSkills[name] = rec;
-        }
-
-        nextSelection =
-          existingRepo.selection === "all"
-            ? "all"
-            : [...new Set([...existingRepo.selection, ...targetSkillNames])].sort();
       }
 
-      const remainingExcluded = (existingRepo?.excludedSkills ?? []).filter(
-        (name) => !targetSkillNames.includes(name),
+      const nextSelection: "all" | string[] =
+        isWholeRepoRequest || existingRepo?.selection === "all"
+          ? "all"
+          : [...new Set([...(existingRepo?.selection ?? []), ...targetSkillNames])].sort();
+
+      const priorExcluded = (existingRepo?.excludedSkills ?? []).filter(
+        (name) => !targetSkillNames.includes(name) && !Object.hasOwn(mergedSkills, name),
       );
 
-      const detectedRouter =
-        fetched.detectedRouter === undefined
-          ? (existingRepo?.detectedRouter ?? null)
-          : fetched.detectedRouter;
+      const remainingExcluded = isWholeRepoRequest
+        ? [...new Set([...priorExcluded, ...effectiveExcluded])]
+            .filter((name) => !Object.hasOwn(mergedSkills, name))
+            .sort()
+        : priorExcluded;
 
-      const nextRepoRec: VaultRepoRecord = {
+      const routerOwner = fetched.sourceType === "well-known" ? undefined : fetched.owner;
+
+      const detectedRouter = await detectInstalledRouterSkill(mergedSkills, routerOwner, env);
+
+      throwIfAborted(options.signal);
+
+      vault.repos[targetRepoKey] = {
         source: fetched.locator,
         sourceType: fetched.sourceType,
         host: fetched.host,
         owner: fetched.owner,
         repo: identity.repoName,
         ref: fetched.ref,
+        commitSha: fetched.commitSha,
         selection: nextSelection,
+        discoveryVersion: DISCOVERY_VERSION,
         ...(remainingExcluded.length > 0 ? { excludedSkills: remainingExcluded } : {}),
         detectedRouter,
         availableSkills: fetched.availableSkills,
         skills: mergedSkills,
-      };
-
-      vault.repos[targetRepoKey] = nextRepoRec;
+      } satisfies VaultRepoRecord;
 
       await writeVaultLock(vault, env);
 
@@ -428,12 +480,13 @@ export async function addToVault(rawSource: string, options: AddToVaultOptions =
         ref: fetched.ref,
         commitSha: fetched.commitSha,
         addedSkills: targetSkillNames
-          .map((n) => mergedSkills[n])
+          .map((n) => getOwn(mergedSkills, n))
           .filter((s): s is VaultSkillRecord => s !== undefined),
         selection: nextSelection,
+        wholeRepoSelected: isWholeRepoRequest,
         detectedRouter,
         warnings,
-      } satisfies AddToVaultResult;
+      };
     }, env);
   } finally {
     await fetched.cleanup();

@@ -1,13 +1,12 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { formatCanonicalSkillId } from "../core/addressing";
 import { readConfig } from "../core/config";
-import { listSkillTreeFiles } from "../core/digest";
-import { KaskError } from "../core/errors";
+import { computeTreeFileDiff } from "../core/digest";
+import { KaskError, throwIfAborted } from "../core/errors";
 import { getProjectLockPath, getScopeRoot, getTreeDir } from "../core/paths";
 import { hasTree, verifyTree } from "../core/store";
+import { getOwn } from "../schemas";
 import { readVaultLock, registerKnownProjectUnlocked, withVaultLock } from "../vault/catalog";
-import { fetchPinnedSkillToStore } from "../vault/git";
+import { fetchPinnedSkillsToStore, type PinnedSkillFetchRequest } from "../vault/batch-fetch";
 import { readProjectLock, withProjectLock } from "./io";
 import { reconcileProject } from "./reconcile";
 import type { ProjectLock, RuntimeEnv } from "../types";
@@ -29,33 +28,7 @@ export interface SyncChange {
 async function diffTreeFiles(oldDigest: string, newDigest: string, env: RuntimeEnv) {
   if (!(await hasTree(oldDigest, env)) || !(await hasTree(newDigest, env))) return undefined;
 
-  const oldDir = getTreeDir(oldDigest, env);
-  const newDir = getTreeDir(newDigest, env);
-
-  const oldFiles = await listSkillTreeFiles(oldDir);
-
-  const newFiles = await listSkillTreeFiles(newDir);
-
-  const oldSet = new Set(oldFiles.map((f) => f.path));
-  const newSet = new Set(newFiles.map((f) => f.path));
-
-  const added = [...newSet].filter((p) => !oldSet.has(p)).sort();
-  const removed = [...oldSet].filter((p) => !newSet.has(p)).sort();
-  const modified: string[] = [];
-
-  for (const p of [...oldSet].filter((x) => newSet.has(x)).sort()) {
-    try {
-      const a = await readFile(join(oldDir, p));
-
-      const b = await readFile(join(newDir, p));
-
-      if (!a.equals(b)) modified.push(p);
-    } catch {
-      modified.push(p);
-    }
-  }
-
-  return { added, removed, modified };
+  return computeTreeFileDiff(getTreeDir(oldDigest, env), getTreeDir(newDigest, env));
 }
 
 export async function syncProject(options?: {
@@ -89,7 +62,9 @@ export async function syncProject(options?: {
         const [repoKey, skillName] = entry.id.split("#");
 
         const vaultSkill =
-          repoKey && skillName ? vault.repos[repoKey]?.skills[skillName] : undefined;
+          repoKey && skillName
+            ? getOwn(getOwn(vault.repos, repoKey)?.skills, skillName)
+            : undefined;
 
         if (!vaultSkill) continue;
 
@@ -116,15 +91,17 @@ export async function syncProject(options?: {
 
           entry.source.commitSha = vaultSkill.commitSha;
           entry.source.sourcePath = vaultSkill.sourcePath;
-          entry.source.ref = vault.repos[repoKey ?? ""]?.ref ?? entry.source.ref;
+
+          entry.source.ref =
+            (repoKey ? getOwn(vault.repos, repoKey)?.ref : undefined) ?? entry.source.ref;
         }
       } else if (entry.kind === "pack") {
-        const repoRec = vault.repos[entry.id];
+        const repoRec = getOwn(vault.repos, entry.id);
 
         if (!repoRec) continue;
 
         for (const member of entry.members) {
-          const vaultSkill = repoRec.skills[member.name];
+          const vaultSkill = getOwn(repoRec.skills, member.name);
 
           if (!vaultSkill) continue;
 
@@ -158,7 +135,7 @@ export async function syncProject(options?: {
       }
     }
 
-    if (options?.dryRun || changes.length === 0) {
+    if (changes.length === 0 || options?.dryRun) {
       return { scopeRoot, changes, applied: false, warnings: [] as string[] };
     }
 
@@ -180,6 +157,7 @@ export async function installFromLockfile(options?: {
   global?: boolean | undefined;
   frozen?: boolean | undefined;
   force?: boolean | undefined;
+  signal?: AbortSignal | undefined;
   env?: RuntimeEnv | undefined;
 }) {
   const env = options?.env ?? process.env;
@@ -208,52 +186,16 @@ export async function installFromLockfile(options?: {
       };
     }
 
-    const fetchedTrees: string[] = [];
-
-    async function ensureTreeInStore(
-      source: {
-        type: "git" | "local" | "well-known";
-        locator: string;
-        host?: string;
-        owner?: string;
-        repo?: string;
-        ref: string;
-        commitSha: string;
-        sourcePath: string;
-      },
-      expectedDigest: string,
-    ) {
-      await withVaultLock(async () => {
-        if (!globalScope) {
-          await registerKnownProjectUnlocked(scopeRoot, env);
-        }
-
-        if (await hasTree(expectedDigest, env)) {
-          const verified = await verifyTree(expectedDigest, env);
-
-          if (verified.ok) return;
-
-          throw new KaskError(
-            "DIGEST_MISMATCH",
-            verified.reason ?? `Corrupt store tree ${expectedDigest}.`,
-          );
-        }
-
-        await fetchPinnedSkillToStore(source, expectedDigest, env, { config });
-
-        fetchedTrees.push(expectedDigest);
-      }, env);
-    }
-
     const workingLock: ProjectLock = structuredClone(lock);
+    const requests: PinnedSkillFetchRequest[] = [];
 
     for (const entry of workingLock.entries) {
       if (entry.kind === "skill") {
-        await ensureTreeInStore(entry.source, entry.treeDigest);
+        requests.push({ source: entry.source, expectedDigest: entry.treeDigest });
       } else if (entry.kind === "pack") {
         for (const member of entry.members) {
-          await ensureTreeInStore(
-            {
+          requests.push({
+            source: {
               type: entry.source.type,
               locator: entry.source.locator,
               host: entry.source.host,
@@ -263,11 +205,53 @@ export async function installFromLockfile(options?: {
               commitSha: member.commitSha,
               sourcePath: member.sourcePath,
             },
-            member.treeDigest,
-          );
+            expectedDigest: member.treeDigest,
+          });
         }
       }
     }
+
+    const fetchedTrees: string[] = [];
+
+    if (requests.length > 0) {
+      await withVaultLock(async () => {
+        if (!globalScope) {
+          await registerKnownProjectUnlocked(scopeRoot, env);
+        }
+
+        const missing: PinnedSkillFetchRequest[] = [];
+
+        for (const request of requests) {
+          throwIfAborted(options?.signal);
+
+          if (await hasTree(request.expectedDigest, env)) {
+            const verified = await verifyTree(request.expectedDigest, env);
+
+            if (!verified.ok) {
+              throw new KaskError(
+                "DIGEST_MISMATCH",
+                verified.reason ?? `Corrupt store tree ${request.expectedDigest}.`,
+              );
+            }
+
+            continue;
+          }
+
+          missing.push(request);
+        }
+
+        if (missing.length > 0) {
+          const fetched = await fetchPinnedSkillsToStore(missing, env, {
+            config,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          });
+
+          fetchedTrees.push(...fetched);
+        }
+      }, env);
+    }
+
+    throwIfAborted(options?.signal);
 
     const rec = await reconcileProject({
       scopeRoot,

@@ -1,5 +1,6 @@
 import type { ParsedSource } from "./addressing";
 import { KaskError } from "./errors";
+import { trimChar } from "./text";
 
 export const WELL_KNOWN_OWNER = ".well-known";
 export const WELL_KNOWN_REPO = "agent-skills";
@@ -79,7 +80,7 @@ function isSafeWellKnownSegment(segment: string) {
 }
 
 export function normalizeWellKnownSegments(pathname: string) {
-  const trimmed = pathname.replace(/^\/+|\/+$/g, "");
+  const trimmed = trimChar(pathname, "/");
 
   if (!trimmed) return [] as string[];
 
@@ -127,10 +128,7 @@ export function parseHttpWellKnown(
     return wellKnownSource(url, raw, ref, skillName, subpath);
   }
 
-  const segments = url.pathname
-    .replace(/^\/+|\/+$/g, "")
-    .split("/")
-    .filter(Boolean);
+  const segments = trimChar(url.pathname, "/").split("/").filter(Boolean);
 
   if (isDirectWellKnownSingleSegment(url, segments)) {
     return wellKnownSource(url, raw, ref, skillName, `/${segments[0]}`);

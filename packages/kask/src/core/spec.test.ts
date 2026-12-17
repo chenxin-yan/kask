@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadPackagedSkills } from "crustjs/skills";
 import { makeSkillMd } from "../../test/sandbox.test-utils";
-import { parseSkillMarkdown, validateSkillDirectory } from "./spec";
+import {
+  extractFrontmatterParts,
+  parseSkillMarkdown,
+  prependLeadingCommentsToBody,
+  sanitizeSkillName,
+  validateSkillDirectory,
+} from "./spec";
 
 const tempDirs: string[] = [];
 
@@ -151,5 +157,46 @@ describe("Spec parser and validator", () => {
     expect(refText).toContain("kask add");
     expect(refText).toContain("kask install --frozen");
     expect(refText).toContain("KASK_BYPASS=1");
+  });
+
+  test("sanitizes skill names and tolerates leading HTML comments/blank lines before frontmatter", () => {
+    expect(sanitizeSkillName("---My__Skill---")).toBe("my-skill");
+    expect(sanitizeSkillName(`${"a".repeat(63)}-trailing`)).toBe("a".repeat(63));
+    expect(sanitizeSkillName(`${"-".repeat(5000)}demo${"-".repeat(5000)}`)).toBe("demo");
+
+    const bom = parseSkillMarkdown("\uFEFF---\nname: bom\ndescription: BOM\n---\nBody");
+
+    expect(bom.warnings).toEqual([]);
+
+    const prefixed = [
+      "<!-- one -->\n---\nname: a\ndescription: One\n---\n\nHello\n",
+      "\n  <!-- first -->\n\n<!-- second\nline -->\n---\nname: b\ndescription: Stacked\n---\nBody",
+      "\n\n---\nname: c\ndescription: Blanks\n---\nBody",
+      "<!-- crlf -->\r\n\r\n---\r\nname: d\r\ndescription: CRLF\r\n---\r\nBody\r\n",
+    ];
+
+    for (const raw of prefixed) {
+      const res = parseSkillMarkdown(raw);
+
+      expect(res.errors).toEqual([]);
+      expect(res.warnings[0]).toContain("leading blank lines or HTML comments");
+    }
+
+    const parts = extractFrontmatterParts(prefixed[1]!);
+    const body = prependLeadingCommentsToBody(parts.body, parts.leadingPrefix);
+
+    expect(parts.skippedLeadingPrefix).toBe(true);
+    expect(body).toBe("\n<!-- first -->\n<!-- second\nline -->\n\nBody");
+
+    const bad = [
+      "<!-- unclosed\n---\nname: x\ndescription: Y\n---\nBody",
+      "<!-- comment only -->\n# No frontmatter\n",
+    ];
+
+    for (const raw of bad) {
+      const res = parseSkillMarkdown(raw);
+
+      expect([res.parsed, res.errors.length, res.warnings]).toEqual([undefined, 1, []]);
+    }
   });
 });

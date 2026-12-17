@@ -1,13 +1,14 @@
 import { table } from "@crustjs/format";
-import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { declareResult, defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
 import { MCP_CLIENTS, renderClaudeAddCommand, renderClientConfig } from "@crustjs/mcp";
 import { multiselect } from "@crustjs/prompts";
 import { bold, dim, green, yellow } from "@crustjs/style";
+import { formatTerminalValue, sanitizeTerminalLine } from "../core/text";
 import { serveKaskMcpStdio } from "../mcp/index";
 import { runMigrate, type MigrateReport } from "../migrate/index";
 import { resolveMcpLaunch } from "../setup/mcp";
-import { canGuide } from "./interactive";
+import { canGuide, isJsonOutput, isTerminalSafeArg } from "./interactive";
 
 type MigrateChoice = "apply" | "clean-links";
 
@@ -22,7 +23,9 @@ function printMigrateReport(report: MigrateReport, writeLine: (line: string) => 
     writeLine(bold("Discovered legacy lockfiles:"));
 
     for (const lf of report.discoveredLockfiles) {
-      writeLine(`  - [${lf.format}] ${lf.path} (${lf.entries.length} entry/entries)`);
+      writeLine(
+        `  - [${sanitizeTerminalLine(lf.format)}] ${formatTerminalValue(lf.path)} (${lf.entries.length} entry/entries)`,
+      );
     }
   }
 
@@ -31,20 +34,19 @@ function printMigrateReport(report: MigrateReport, writeLine: (line: string) => 
   } else {
     writeLine("");
 
-    writeLine(
-      table(report.items, {
-        columns: [
-          { header: "Skill", value: (item) => item.name },
-          { header: "Scope", value: (item) => item.scope },
-          { header: "Action", value: (item) => item.action },
-          { header: "Destination", value: (item) => item.destinationRepoKey ?? "-" },
-          {
-            header: "Notes",
-            value: ({ reason }) => (reason.length > 64 ? `${reason.slice(0, 61)}...` : reason),
-          },
-        ],
-      }),
-    );
+    const rows = report.items.map((item) => {
+      const cleanReason = formatTerminalValue(item.reason);
+
+      return {
+        Skill: formatTerminalValue(item.name),
+        Scope: item.scope,
+        Action: item.action,
+        Destination: sanitizeTerminalLine(item.destinationRepoKey ?? "-"),
+        Notes: cleanReason.length > 64 ? `${cleanReason.slice(0, 61)}...` : cleanReason,
+      };
+    });
+
+    writeLine(table(rows, { columns: ["Skill", "Scope", "Action", "Destination", "Notes"] }));
   }
 
   if (report.legacyLinks.length > 0) {
@@ -88,7 +90,9 @@ function printMigrateReport(report: MigrateReport, writeLine: (line: string) => 
       for (const link of report.legacyLinks) {
         const tag = link.dangling ? yellow("dangling") : dim("global-link");
 
-        writeLine(`  - [${link.agent}] ${link.linkPath} -> ${link.target} (${tag})`);
+        writeLine(
+          `  - [${sanitizeTerminalLine(link.agent)}] ${formatTerminalValue(link.linkPath)} -> ${formatTerminalValue(link.target)} (${tag})`,
+        );
       }
     }
   }
@@ -157,11 +161,11 @@ export const migrateCommand = defineCommand(
           description: "Optional project directory to include in migration scan",
         },
       })
-      .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ flags, ctx, stdout, stderr }) => {
+      .result(declareResult<MigrateReport>())
+      .action(async ({ flags, ctx, stderr }) => {
         const hasExplicitMode = Boolean(flags["dry-run"] || flags.apply || flags["clean-links"]);
 
-        if (!hasExplicitMode && canGuide(stdout)) {
+        if (!hasExplicitMode && canGuide(flags)) {
           const preview = await runMigrate({
             projectDir: flags.project,
             dryRun: true,
@@ -172,8 +176,6 @@ export const migrateCommand = defineCommand(
           const danglingCount = preview.legacyLinks.filter((l) => l.dangling).length;
 
           if (importableCount === 0 && danglingCount === 0) {
-            printMigrateReport(preview, stdout);
-
             return preview;
           }
 
@@ -211,8 +213,6 @@ export const migrateCommand = defineCommand(
           });
 
           if (selected.length === 0) {
-            printMigrateReport(preview, stdout);
-
             return preview;
           }
 
@@ -237,8 +237,6 @@ export const migrateCommand = defineCommand(
             includeExternal: flags["include-external"],
           });
 
-          printMigrateReport(report, stdout);
-
           return report;
         }
 
@@ -250,9 +248,7 @@ export const migrateCommand = defineCommand(
           includeExternal: flags["include-external"],
         });
 
-        if (!rendersResult(stdout)) {
-          printMigrateReport(report, stdout);
-
+        if (canGuide(flags) && (flags.project === undefined || isTerminalSafeArg(flags.project))) {
           const steps = await ctx.nextSteps;
 
           const baseFlags = {
@@ -278,7 +274,8 @@ export const migrateCommand = defineCommand(
         }
 
         return report;
-      }),
+      })
+      .print((report, { stdout }) => printMigrateReport(report, stdout)),
 );
 
 export function createMcpCommand(version: string) {
@@ -318,8 +315,8 @@ export function createMcpCommand(version: string) {
                   description: "Include --allow-root flag(s) in generated MCP launch args",
                 },
               })
-              .output(declareOutput<Record<string, unknown>>())
-              .action(async ({ flags, stdout, stderr }) => {
+              .result(declareResult<Record<string, unknown>>())
+              .action(async ({ flags, stderr }) => {
                 const baseLaunch = await resolveMcpLaunch(process.env);
 
                 const extraArgs: string[] = [];
@@ -335,18 +332,13 @@ export function createMcpCommand(version: string) {
 
                 const rendered = renderClientConfig(flags.agent, "kask", launch);
 
-                stdout(rendered);
-
-                if (flags.agent === "claude") {
+                if (flags.agent === "claude" && !isJsonOutput(flags)) {
                   stderr(`Or run: ${renderClaudeAddCommand("kask", launch)}`);
                 }
 
-                try {
-                  return JSON.parse(rendered) as Record<string, unknown>;
-                } catch {
-                  return { agent: flags.agent, config: rendered, launch };
-                }
-              }),
+                return JSON.parse(rendered) as Record<string, unknown>;
+              })
+              .print((config) => JSON.stringify(config, null, 2)),
         )
         .action(async ({ flags }) => {
           await serveKaskMcpStdio({

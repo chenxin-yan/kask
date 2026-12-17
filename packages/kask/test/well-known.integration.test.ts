@@ -1104,4 +1104,176 @@ describe("well-known Agent Skills discovery sources", () => {
       dualVault.repos[`127.0.0.1:${dualServer.port}/team/skills/.well-known/agent-skills`],
     ).toBeDefined();
   });
+
+  test("retries with identity on digest mismatch, probes v0.2/v0.1 in parallel, aborts stalled v0.1, and blocks untrusted redirects", async () => {
+    const sb = await createTestSandbox();
+
+    sandboxes.push(sb);
+
+    const enc = (n: string, b: string) => new TextEncoder().encode(makeSkillMd(n, n, b));
+
+    const [okBytes, recBytes, badBytes, wrong] = [
+      enc("clean", "# C\n"),
+      enc("rec", "# R\n"),
+      enc("bad", "# B\n"),
+      enc("rec", "# M\n"),
+    ];
+
+    const calls = new Map<string, Array<string | null>>();
+    const untrustedHits: string[] = [];
+
+    const untrustedSrv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        untrustedHits.push(new URL(req.url).pathname);
+
+        return new Response("evil");
+      },
+    });
+
+    const sk = (name: string, bytes: Uint8Array) => ({
+      name,
+      type: "skill-md",
+      description: name,
+      url: `${name}/SKILL.md`,
+      digest: sha256(bytes),
+    });
+
+    let v2Mode: "ok" | "404" | "500" = "ok";
+    let v1Mode: "hang" | "ok" | "redirect" = "hang";
+    let legacyAborted = false;
+    const legacyArrived = Promise.withResolvers<void>();
+    const legacyAbortedGate = Promise.withResolvers<void>();
+    const hangGate = Promise.withResolvers<void>();
+
+    const srv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        const ae = req.headers.get("accept-encoding");
+
+        if (pathname === "/.well-known/agent-skills/index.json") {
+          if (v2Mode !== "ok") return new Response("err", { status: v2Mode === "404" ? 404 : 500 });
+
+          if (v1Mode === "hang") await legacyArrived.promise;
+
+          return Response.json({
+            $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+            skills: [sk("clean", okBytes), sk("rec", recBytes), sk("bad", badBytes)],
+          });
+        }
+
+        if (pathname === "/.well-known/skills/index.json") {
+          if (v1Mode === "hang") {
+            req.signal.addEventListener("abort", () => {
+              legacyAborted = true;
+
+              legacyAbortedGate.resolve();
+            });
+
+            legacyArrived.resolve();
+
+            await hangGate.promise;
+          }
+
+          if (v1Mode === "redirect") {
+            const target = `http://127.0.0.1:${untrustedSrv.port}/.well-known/skills/index.json`;
+
+            return Response.redirect(target, 302);
+          }
+
+          return Response.json({ skills: [{ name: "l", description: "L", files: ["SKILL.md"] }] });
+        }
+
+        calls.set(pathname, [...(calls.get(pathname) ?? []), ae]);
+
+        const body = pathname.endsWith("/clean/SKILL.md")
+          ? okBytes
+          : pathname.endsWith("/rec/SKILL.md")
+            ? ae === "identity"
+              ? recBytes
+              : wrong
+            : pathname.endsWith("/bad/SKILL.md")
+              ? wrong
+              : null;
+
+        return body ? new Response(body) : new Response("nf", { status: 404 });
+      },
+    });
+
+    servers.push(untrustedSrv, srv);
+
+    const origin = `http://127.0.0.1:${srv.port}`;
+    const host = new URL(origin).host;
+    const repoKey = `${host}/.well-known/agent-skills`;
+
+    const run = (argv: string[], env?: Record<string, string>) =>
+      sb.runCli(argv, env ? { env } : {});
+
+    try {
+      expect((await run(["add", `${origin}#clean`])).exitCode).toBe(0);
+
+      await legacyAbortedGate.promise;
+
+      expect(legacyAborted).toBe(true);
+    } finally {
+      hangGate.resolve();
+    }
+
+    v1Mode = "ok";
+
+    expect((await run(["add", origin, "--all", "--exclude", "bad,rec"])).exitCode).toBe(0);
+
+    expect(calls.get("/.well-known/agent-skills/bad/SKILL.md")).toBeUndefined();
+
+    expect((await run(["add", `${origin}#rec`])).exitCode).toBe(0);
+
+    expect(calls.get("/.well-known/agent-skills/rec/SKILL.md")?.[1]).toBe("identity");
+
+    const badRes = await run(["add", `${origin}#bad`]);
+
+    expect(badRes.exitCode).not.toBe(0);
+    expect(badRes.stderr).toContain(`but the index publishes ${sha256(badBytes)}`);
+    expect(calls.get("/.well-known/agent-skills/bad/SKILL.md")).toHaveLength(2);
+
+    v2Mode = "500";
+
+    expect((await run(["add", origin], { KASK_HOME: join(sb.root, "h500") })).stderr).toContain(
+      "HTTP 500",
+    );
+
+    const setStrict = (hosts: string[]) =>
+      writeFile(
+        join(sb.kaskHome, "config.json"),
+        JSON.stringify({ version: 1, trust: { mode: "strict", hosts, orgs: [], repos: [] } }),
+      );
+
+    v2Mode = "ok";
+
+    await setStrict([]);
+
+    expect(
+      JSON.parse((await run(["vault", "auto", "--apply", "--json"])).stdout).errors,
+    ).toHaveLength(1);
+
+    const allowed = await run(["vault", "auto", "--apply", "--allow-untrusted", "--json"]);
+
+    expect(JSON.parse(allowed.stdout).errors).toEqual([]);
+
+    await setStrict([host]);
+
+    v2Mode = "404";
+
+    v1Mode = "redirect";
+
+    expect(JSON.parse((await run(["outdated", "--json"])).stdout)).toMatchObject({
+      repos: [
+        { repoKey, status: "error", error: expect.stringContaining("not in trust allowlist") },
+      ],
+    });
+
+    expect(untrustedHits).toEqual([]);
+  });
 });

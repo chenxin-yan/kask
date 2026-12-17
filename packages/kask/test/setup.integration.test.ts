@@ -34,6 +34,20 @@ describe("Phase 3: Bundled skill, hook-reroute, and setup", () => {
     });
 
     expect(ccRes.exitCode).toBe(0);
+    expect(ccRes.stderr).toBe("");
+
+    const hookJson = await sb.runCli([
+      "hook-reroute",
+      "--agent",
+      "claude-code",
+      "--json",
+      "--command",
+      "npx skills add emilkowalski/skills --skill animate -y",
+    ]);
+
+    expect(hookJson.exitCode).toBe(0);
+    expect(hookJson.stderr).toBe("");
+    expect(JSON.parse(hookJson.stdout)).toEqual(JSON.parse(ccRes.stdout));
 
     const ccJson = JSON.parse(ccRes.stdout) as {
       hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string };
@@ -154,6 +168,26 @@ describe("Phase 3: Bundled skill, hook-reroute, and setup", () => {
     expect(subshellJson.hookSpecificOutput.permissionDecisionReason).toContain(
       "kask add emilkowalski/skills -s 'spring animate'",
     );
+  });
+
+  test.each([
+    ["claude", "mcpServers"],
+    ["cursor", "mcpServers"],
+    ["vscode", "servers"],
+  ])("mcp config --json returns a %s object with every allowed root", async (agent, key) => {
+    const sb = await makeSandbox();
+
+    const roots = ["--allow-root", sb.home, "--allow-root", sb.root];
+
+    const res = await sb.runCli(["mcp", "config", "--agent", agent, ...roots, "--json"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(res.stderr).toBe("");
+
+    const config = JSON.parse(res.stdout);
+
+    expect(Object.keys(config)).toEqual([key]);
+    expect(config[key].kask.args.slice(-5)).toEqual(["mcp", ...roots]);
   });
 
   test("setup --skills --mcp --hooks touches ONLY detected harnesses, preserves existing configs, is idempotent, and writes shell shims", async () => {
@@ -306,6 +340,8 @@ describe("Phase 3: Bundled skill, hook-reroute, and setup", () => {
     const bashShimRes = await sb.runCli(["setup", "--shell", "bash"]);
 
     expect(bashShimRes.exitCode).toBe(0);
+    expect(bashShimRes.stderr).toBe("");
+    expect(bashShimRes.stdout).not.toContain("Detected agents:");
     expect(bashShimRes.stdout).toContain("KASK_BYPASS");
     expect(bashShimRes.stdout).toContain("__kask_runner_shim");
 

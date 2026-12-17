@@ -1,4 +1,4 @@
-import { declareOutput, defineCommand, rendersResult } from "crustjs";
+import { declareResult, defineCommand } from "crustjs";
 import { confirmation, nextSteps } from "crustjs/extensions";
 import { confirm, input, multiselect, select } from "@crustjs/prompts";
 import { bold, cyan, dim, green } from "@crustjs/style";
@@ -216,14 +216,14 @@ export const setupCommand = defineCommand(
           description: "Replace conflicting skill symlinks during --skills",
         },
       })
-      .output(declareOutput<Record<string, unknown>>())
+      .result(declareResult<SetupReport>())
       .action(async ({ flags, ctx, stdout, stderr }) => {
         const hasTargets = Boolean(
           flags.skills || flags.mcp || flags.hooks || flags.shell || flags.all,
         );
 
         if (!hasTargets) {
-          if (!canGuide(stdout)) {
+          if (!canGuide(flags)) {
             throw new KaskError(
               "INVALID_ARGS",
               "Select at least one setup target: --skills, --mcp, --hooks, --shell [zsh|bash|fish], or --all.",
@@ -315,23 +315,13 @@ export const setupCommand = defineCommand(
           allowRoots: flags["allow-root"],
         });
 
-        const shellOnlyPrint =
-          Boolean(report.shellSnippet) &&
+        if (
+          canGuide(flags) &&
+          report.shellSnippet &&
           !flags.write &&
-          !flags.skills &&
-          !flags.mcp &&
-          !flags.hooks &&
-          !flags.all;
-
-        if (shellOnlyPrint && report.shellSnippet) {
-          stdout(report.shellSnippet.trimEnd());
-
-          return report;
-        }
-
-        printSetupReport(report, Boolean(flags.write), stdout);
-
-        if (!rendersResult(stdout) && report.shellSnippet && !flags.write && flags.shell) {
+          flags.shell &&
+          (flags.skills || flags.mcp || flags.hooks || flags.all)
+        ) {
           const resolvedShell = flags.shell === "auto" ? detectUserShell() : flags.shell;
 
           const steps = await ctx.nextSteps;
@@ -344,6 +334,15 @@ export const setupCommand = defineCommand(
         }
 
         return report;
+      })
+      .print((report, { flags, stdout }) => {
+        const components = flags.skills || flags.mcp || flags.hooks || flags.all;
+
+        if (flags.shell && !components && !flags.write && report.shellSnippet) {
+          stdout(report.shellSnippet.trimEnd());
+        } else if (components || flags.shell) {
+          printSetupReport(report, Boolean(flags.write), stdout);
+        }
       }),
 );
 
@@ -366,8 +365,7 @@ export const hookRerouteCommand = defineCommand(
           description: "Optional command string (defaults to reading JSON hook payload from stdin)",
         },
       })
-      .output(declareOutput<Record<string, unknown>>())
-      .action(async ({ flags, stdin, stdout }) => {
+      .action(async ({ flags, stdin }) => {
         const rawInput =
           flags.command !== undefined
             ? JSON.stringify({ command: flags.command })
@@ -377,8 +375,7 @@ export const hookRerouteCommand = defineCommand(
           agent: flags.agent,
         });
 
-        stdout(JSON.stringify(evaluated.response));
-
         return evaluated.response;
-      }),
+      })
+      .print((response) => JSON.stringify(response)),
 );

@@ -1,10 +1,14 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { captureExecute } from "crustjs/testing";
 import { runInteractive, type InteractiveRun } from "crustjs/testing/interactive";
 import { createApp } from "../src/app";
 import { normalizeCliArgv } from "../src/argv";
+
+const CLI_SOURCE_ENTRY = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
 export interface TestSandbox {
   root: string;
@@ -14,12 +18,30 @@ export interface TestSandbox {
   makeProject: (name: string, options?: { git?: boolean }) => Promise<string>;
   runCli: (
     argv: string[],
-    options?: { cwd?: string; env?: Record<string, string | undefined>; stdin?: string },
+    options?: {
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+      stdin?: string;
+    },
   ) => Promise<Awaited<ReturnType<typeof captureExecute>>>;
   runInteractiveCli: (
     argv: string[],
     options?: { cwd?: string; env?: Record<string, string | undefined> },
   ) => InteractiveRun;
+  runSubprocessCliWithSignal: (
+    argv: string[],
+    options: {
+      signalName: "SIGINT" | "SIGTERM";
+      triggerOnStdout: string;
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+    },
+  ) => Promise<{
+    stdout: string;
+    stderr: string;
+    exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
+  }>;
   cleanup: () => Promise<void>;
 }
 
@@ -86,7 +108,11 @@ export async function createTestSandbox() {
 
   async function runCli(
     argv: string[],
-    options?: { cwd?: string; env?: Record<string, string | undefined>; stdin?: string },
+    options?: {
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+      stdin?: string;
+    },
   ) {
     const app = createApp();
 
@@ -119,6 +145,59 @@ export async function createTestSandbox() {
     });
   }
 
+  function runSubprocessCliWithSignal(
+    argv: string[],
+    options: {
+      signalName: "SIGINT" | "SIGTERM";
+      triggerOnStdout: string;
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+    },
+  ) {
+    const mergedEnv: Record<string, string | undefined> = {
+      ...process.env,
+      ...env,
+      ...options.env,
+    };
+
+    return new Promise<{
+      stdout: string;
+      stderr: string;
+      exitCode: number | null;
+      signalCode: NodeJS.Signals | null;
+    }>((resolveRun, rejectRun) => {
+      const child = spawn(process.execPath, [CLI_SOURCE_ENTRY, ...argv], {
+        cwd: options.cwd ?? root,
+        env: mergedEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+
+      let stdout = "";
+      let stderr = "";
+      let signaled = false;
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+
+        if (!signaled && stdout.includes(options.triggerOnStdout)) {
+          signaled = true;
+
+          child.kill(options.signalName);
+        }
+      });
+
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+
+      child.on("error", rejectRun);
+
+      child.on("close", (exitCode, signalCode) => {
+        resolveRun({ stdout, stderr, exitCode, signalCode });
+      });
+    });
+  }
+
   async function cleanup() {
     await rm(root, { recursive: true, force: true }).catch(() => {});
   }
@@ -131,6 +210,7 @@ export async function createTestSandbox() {
     makeProject,
     runCli,
     runInteractiveCli,
+    runSubprocessCliWithSignal,
     cleanup,
   };
 
@@ -146,7 +226,12 @@ export interface FixtureFile {
 interface GitSkillRepoFixture {
   bareDir: string;
   workDir: string;
+  defaultBranch: string;
+  headSha: () => Promise<string>;
   commitFiles: (files: FixtureFile[], message: string) => Promise<string>;
+  commitSymlink: (relPath: string, target: string, message: string) => Promise<string>;
+  createAnnotatedTag: (tagName: string, message: string) => Promise<void>;
+  createBranch: (branchName: string, startPoint?: string) => Promise<void>;
   removeFile: (relPath: string, message: string) => Promise<string>;
 }
 
@@ -154,7 +239,9 @@ export async function createBareGitSkillRepo(
   sandboxRoot: string,
   name: string,
   initialFiles: FixtureFile[],
+  options?: { defaultBranch?: string },
 ) {
+  const defaultBranch = options?.defaultBranch ?? "main";
   const bareDir = join(sandboxRoot, "remotes", `${name}.git`);
   const workDir = join(sandboxRoot, "remotes", `${name}-work`);
 
@@ -162,11 +249,15 @@ export async function createBareGitSkillRepo(
 
   await mkdir(workDir, { recursive: true });
 
-  await execGit(["init", "--bare", "-b", "main"], bareDir);
+  await execGit(["init", "--bare", "-b", defaultBranch], bareDir);
 
-  await execGit(["init", "-b", "main"], workDir);
+  await execGit(["init", "-b", defaultBranch], workDir);
 
   await execGit(["remote", "add", "origin", bareDir], workDir);
+
+  async function headSha() {
+    return execGit(["rev-parse", "HEAD"], workDir);
+  }
 
   async function commitFiles(files: FixtureFile[], message: string) {
     for (const f of files) {
@@ -185,11 +276,49 @@ export async function createBareGitSkillRepo(
 
     await execGit(["commit", "-m", message], workDir);
 
-    await execGit(["push", "-u", "origin", "main"], workDir);
+    await execGit(["push", "-u", "origin", defaultBranch], workDir);
 
     await execGit(["update-server-info"], bareDir);
 
-    return execGit(["rev-parse", "HEAD"], workDir);
+    return headSha();
+  }
+
+  async function commitSymlink(relPath: string, target: string, message: string) {
+    const full = join(workDir, relPath);
+
+    await mkdir(dirname(full), { recursive: true });
+
+    await symlink(target, full);
+
+    await execGit(["add", "-A"], workDir);
+
+    await execGit(["commit", "-m", message], workDir);
+
+    await execGit(["push", "origin", defaultBranch], workDir);
+
+    await execGit(["update-server-info"], bareDir);
+
+    return headSha();
+  }
+
+  async function createAnnotatedTag(tagName: string, message: string) {
+    await execGit(["tag", "-a", tagName, "-m", message], workDir);
+
+    await execGit(["push", "origin", tagName], workDir);
+
+    await execGit(["update-server-info"], bareDir);
+  }
+
+  async function createBranch(branchName: string, startPoint?: string) {
+    const args = startPoint
+      ? ["branch", "-f", branchName, startPoint]
+      : ["branch", "-f", branchName];
+
+    await execGit(args, workDir);
+
+    await execGit(["push", "origin", `refs/heads/${branchName}:refs/heads/${branchName}`], workDir);
+
+    await execGit(["update-server-info"], bareDir);
   }
 
   async function removeFile(relPath: string, message: string) {
@@ -199,16 +328,99 @@ export async function createBareGitSkillRepo(
 
     await execGit(["commit", "-m", message], workDir);
 
-    await execGit(["push", "origin", "main"], workDir);
+    await execGit(["push", "origin", defaultBranch], workDir);
 
-    return execGit(["rev-parse", "HEAD"], workDir);
+    await execGit(["update-server-info"], bareDir);
+
+    return headSha();
   }
 
   await commitFiles(initialFiles, "initial commit");
 
-  const fixture: GitSkillRepoFixture = { bareDir, workDir, commitFiles, removeFile };
+  const fixture: GitSkillRepoFixture = {
+    bareDir,
+    workDir,
+    defaultBranch,
+    headSha,
+    commitFiles,
+    commitSymlink,
+    createAnnotatedTag,
+    createBranch,
+    removeFile,
+  };
 
   return fixture;
+}
+
+export async function createSyntheticLargeBareRepo(
+  sandboxRoot: string,
+  name: string,
+  entryCount: number,
+  blobBytes: number,
+  options?: { dropFirstBlob?: boolean },
+) {
+  const bareDir = join(sandboxRoot, "remotes", `${name}.git`);
+
+  await mkdir(bareDir, { recursive: true });
+
+  await execGit(["init", "--bare", "-b", "main"], bareDir);
+
+  const hashStdin = async (args: string[], input: string | Uint8Array) => {
+    const proc = Bun.spawn(["git", ...args], {
+      cwd: bareDir,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "kask-test",
+        GIT_AUTHOR_EMAIL: "test@kask.local",
+        GIT_COMMITTER_NAME: "kask-test",
+        GIT_COMMITTER_EMAIL: "test@kask.local",
+      },
+      stdin: new Blob([input]),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+
+    if (code !== 0) {
+      throw new Error(`git ${args.join(" ")} failed (${code}): ${stderr || stdout}`);
+    }
+
+    return stdout.trim();
+  };
+
+  const skillOid = await hashStdin(
+    ["hash-object", "-w", "--stdin"],
+    makeSkillMd("big", "Large synthetic skill"),
+  );
+
+  const blobOid = await hashStdin(["hash-object", "-w", "--stdin"], new Uint8Array(blobBytes));
+
+  const lines = [`100644 blob ${skillOid}\tSKILL.md`];
+
+  for (let i = 0; i < entryCount; i++) {
+    lines.push(`100644 blob ${blobOid}\tf-${String(i).padStart(5, "0")}.bin`);
+  }
+
+  const skillTreeOid = await hashStdin(["mktree"], `${lines.join("\n")}\n`);
+
+  const skillsTreeOid = await hashStdin(["mktree"], `040000 tree ${skillTreeOid}\tbig\n`);
+
+  const rootTreeOid = await hashStdin(["mktree"], `040000 tree ${skillsTreeOid}\tskills\n`);
+
+  const commitSha = await hashStdin(["commit-tree", rootTreeOid, "-m", "synthetic"], "");
+
+  await execGit(["update-ref", "refs/heads/main", commitSha], bareDir);
+
+  if (options?.dropFirstBlob) {
+    await rm(join(bareDir, "objects", skillOid.slice(0, 2), skillOid.slice(2)), { force: true });
+  }
+
+  return { bareDir, commitSha };
 }
 
 export function makeSkillMd(

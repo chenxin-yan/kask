@@ -124,13 +124,18 @@ describe("Phase 2: Live stdio MCP server", () => {
     for (const ro of ["vault_list", "vault_search", "vault_inspect", "project_status"]) {
       const ann = byName.get(ro)?.annotations as Record<string, unknown> | undefined;
 
-      expect(ann?.readOnlyHint).toBe(true);
+      expect(ann).toMatchObject({ readOnlyHint: true, openWorldHint: false });
     }
 
     for (const idem of ["project_use", "project_unuse"]) {
       const ann = byName.get(idem)?.annotations as Record<string, unknown> | undefined;
 
-      expect(ann?.idempotentHint).toBe(true);
+      expect(ann).toMatchObject({
+        readOnlyHint: false,
+        openWorldHint: false,
+        idempotentHint: true,
+        destructiveHint: idem === "project_unuse",
+      });
     }
 
     const vList = await client.request("tools/call", { name: "vault_list", arguments: {} });
@@ -233,6 +238,10 @@ describe("Phase 2: Live stdio MCP server", () => {
       ["project_status", { projectDir: escapeSymlink }],
       ["project_status", { projectDir: join(escapeSymlink, "new-sub-proj") }],
       ["vault_search", { query: "tokio", projectDir: outsideProj }],
+      ["project_use", { projectDir: outsideProj, targets: ["react-motion"] }],
+      ["project_use", { projectDir: escapeSymlink, targets: ["react-motion"] }],
+      ["project_unuse", { projectDir: outsideProj, targets: ["react-motion"] }],
+      ["project_unuse", { projectDir: escapeSymlink, targets: ["react-motion"] }],
     ] as const) {
       const denied = await client.request("tools/call", { name, arguments: args });
 

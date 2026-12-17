@@ -9,7 +9,7 @@ import {
   type TestSandbox,
 } from "./sandbox.test-utils";
 import { readVaultLock } from "../src/vault/catalog";
-import { evaluateTrust } from "../src/vault/discover";
+import { evaluateTrust } from "../src/vault/pinned";
 
 const sandboxes: TestSandbox[] = [];
 
@@ -132,10 +132,12 @@ describe("Phase 1: Core invariants, incremental transitions, adapters, --copy, g
       "bump a to v2",
     );
 
-    const addB = await sb.runCli(["add", fixture.bareDir, "-s", "b"]);
+    const addB = await sb.runCli(["add", fixture.bareDir, "-s", "b", "--json"]);
 
     expect(addB.exitCode).toBe(0);
     expect(addB.stderr).toContain("moved to");
+    expect(addB.stderr).not.toContain("Added");
+    expect(JSON.parse(addB.stdout)).toMatchObject({ repoKey: "_local/multi-pack" });
 
     const vaultAfterB = await readVaultLock(sb.env);
 
@@ -206,14 +208,17 @@ describe("Phase 1: Core invariants, incremental transitions, adapters, --copy, g
 
     const presetList = await sb.runCli(["preset", "list", "--json"]);
 
+    expect(presetList.stderr).toBe("");
     expect(JSON.parse(presetList.stdout).presets.core).toEqual(["_local/multi-pack#a"]);
 
     const searchRes = await sb.runCli(["search", "fork", "--json"]);
 
+    expect(searchRes.stderr).toBe("");
     expect(JSON.parse(searchRes.stdout).matches[0].name).toBe("c");
 
     const inspectRes = await sb.runCli(["inspect", "c", "--body", "--json"]);
 
+    expect(inspectRes.stderr).toBe("");
     expect(JSON.parse(inspectRes.stdout).hasNativeInvocationFeatures).toBe(true);
 
     const copyProj = await sb.makeProject("copy-proj", { git: true });
@@ -335,6 +340,32 @@ describe("Phase 1: Core invariants, incremental transitions, adapters, --copy, g
     );
 
     expect(trustedGh.action).toBe("allow");
+  });
+
+  test("add reports a successful vault write even if --use fails, without polluting JSON", async () => {
+    const sb = await makeSandbox();
+
+    const source = await sb.makeProject("saved");
+
+    await writeFile(join(source, "SKILL.md"), makeSkillMd("saved", "Saved skill"));
+
+    const argv = ["add", source, "--use", "--pack", "--flat"];
+
+    const human = await sb.runCli(argv);
+
+    expect(human.exitCode).toBe(1);
+    expect(human.stderr).toContain("Cannot combine --pack and --flat");
+
+    expect((await readVaultLock(sb.env)).repos["_local/saved"]?.skills.saved).toBeDefined();
+
+    expect(human.stdout).toContain("Added 1 skill from _local/saved");
+    expect(human.stdout).toContain("Saved skill");
+
+    const json = await sb.runCli([...argv, "--json"]);
+
+    expect(json.exitCode).toBe(1);
+    expect(json.stdout).toBe("");
+    expect(JSON.parse(json.stderr)).toMatchObject({ code: "INVALID_ARGS" });
   });
 
   test("add --pick fails fast with INVALID_ARGS when non-interactive or combined with --json", async () => {

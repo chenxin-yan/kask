@@ -13,6 +13,7 @@ import {
 import { extractSkillTags, sanitizeSkillName, validateSkillDirectory } from "../core/spec";
 import { putTree } from "../core/store";
 import { readProjectState } from "../project/io";
+import { getOwn } from "../schemas";
 import { readVaultLock, withVaultLock, writeVaultLock } from "../vault/catalog";
 import { resolveLocalRepoIdentity } from "../vault/add";
 import {
@@ -287,7 +288,7 @@ export async function runMigrate(options: MigrateOptions = {}) {
         resolvedDir,
       );
 
-      const existingLocal = vault.repos[localRepoKey]?.skills[skillName];
+      const existingLocal = getOwn(getOwn(vault.repos, localRepoKey)?.skills, skillName);
 
       if (existingLocal && existingLocal.treeDigest !== digest) {
         items.push({
@@ -383,8 +384,8 @@ export async function runMigrate(options: MigrateOptions = {}) {
 
           const stored = await putTree(resolvedDir, env);
 
-          const existingRepo = currentVault.repos[repoKey];
-          const existingSkill = existingRepo?.skills[item.name];
+          const existingRepo = getOwn(currentVault.repos, repoKey);
+          const existingSkill = getOwn(existingRepo?.skills, item.name);
 
           if (existingSkill && existingSkill.treeDigest !== stored.digest) {
             applied.skipped.push(item.observedPath);
